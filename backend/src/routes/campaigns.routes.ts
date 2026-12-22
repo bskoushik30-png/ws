@@ -30,10 +30,10 @@ campaignsRouter.get('/', requirePermission('create_campaigns'), async (req: Auth
 });
 
 const createCampaignSchema = z.object({
-  name: z.string().min(2).max(160),
+  name: z.string().trim().min(1, 'Campaign name is required').max(160),
   purpose: z.string().max(400).optional(),
-  templateId: z.string().uuid(),
-  contactIds: z.array(z.string().uuid()).min(1),
+  templateId: z.string().uuid('Please select a message template'),
+  contactIds: z.array(z.string().uuid()).min(1, 'Select at least 1 contact'),
   scheduledAt: z.string().datetime().optional().nullable(),
 });
 

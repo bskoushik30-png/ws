@@ -59,17 +59,21 @@ export function CampaignsPage() {
   });
 
   const createDraftMutation = useMutation({
-    mutationFn: () =>
-      apiRequest<NonNullable<typeof createdCampaign>>('/campaigns', {
+    mutationFn: async () => {
+      if (!name.trim()) throw new Error('Please enter a campaign name in Step 1');
+      if (selectedContacts.length === 0) throw new Error('Please select at least 1 contact in Step 2');
+      if (!templateId) throw new Error('Please select a message template in Step 3');
+      return apiRequest<NonNullable<typeof createdCampaign>>('/campaigns', {
         method: 'POST',
         body: JSON.stringify({
-          name,
+          name: name.trim(),
           purpose,
           templateId,
           contactIds: selectedContacts,
           scheduledAt: scheduledAt ? new Date(scheduledAt).toISOString() : null,
         }),
-      }),
+      });
+    },
     onSuccess: (res) => {
       setCreatedCampaign(res);
       setStep(5);
