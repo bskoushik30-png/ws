@@ -1,0 +1,13 @@
+node_modules/
+dist/
+build/
+.env
+.env.local
+.env.production
+*.log
+.wwebjs_auth/
+.wwebjs_cache/
+uploads/
+coverage/
+.DS_Store
+Thumbs.db

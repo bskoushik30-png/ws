@@ -1,0 +1,18 @@
+{
+  "name": "hindustan-connect",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Hindustan Connect — Self-hosted WhatsApp Customer Communication & Automation Platform",
+  "workspaces": [
+    "backend",
+    "frontend"
+  ],
+  "scripts": {
+    "dev:backend": "npm --workspace=backend run dev",
+    "dev:frontend": "npm --workspace=frontend run dev",
+    "build:backend": "npm --workspace=backend run build",
+    "build:frontend": "npm --workspace=frontend run build",
+    "test:backend": "npm --workspace=backend run test",
+    "typecheck": "npm --workspace=backend run typecheck && npm --workspace=frontend run typecheck"
+  }
+}

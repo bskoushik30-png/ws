@@ -1,0 +1,278 @@
+import { useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { FileText, Plus, Star, Copy, Trash2, Search, Upload } from 'lucide-react';
+import { apiRequest } from '@/lib/api';
+import { useAuth } from '@/contexts/AuthContext';
+import { useToast } from '@/components/ui/Toast';
+import { Button } from '@/components/ui/Button';
+import { Input } from '@/components/ui/Input';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/Card';
+import { Badge } from '@/components/ui/Badge';
+import { EmptyState } from '@/components/common/EmptyState';
+
+interface Template {
+  id: string;
+  name: string;
+  category: string;
+  body: string;
+  variables: string[];
+  is_favorite: boolean;
+}
+
+const VARIABLES = [
+  'customer_name',
+  'company_name',
+  'product',
+  'order_number',
+  'amount',
+  'due_date',
+  'business_name',
+  'city',
+  'custom_field',
+];
+
+const CATEGORIES = [
+  'Welcome messages',
+  'Order updates',
+  'Delivery notifications',
+  'Payment reminders',
+  'Customer follow-ups',
+  'Birthday greetings',
+  'Festival greetings',
+  'Product availability',
+  'Appointment reminders',
+  'Customer support',
+];
+
+export function TemplatesPage() {
+  const { activeOrg } = useAuth();
+  const { toast } = useToast();
+  const qc = useQueryClient();
+
+  const [search, setSearch] = useState('');
+  const [name, setName] = useState('');
+  const [category, setCategory] = useState('Welcome messages');
+  const [imageUrl, setImageUrl] = useState('');
+  const [uploading, setUploading] = useState(false);
+  const [body, setBody] = useState(
+    'Hello {{customer_name}},\n\nThank you for choosing {{business_name}}. Please let us know how we can assist you today.'
+  );
+
+  const templatesQuery = useQuery({
+    queryKey: ['templates', activeOrg?.organization_id, search],
+    queryFn: () => apiRequest<{ templates: Template[] }>(`/templates?search=${encodeURIComponent(search)}`),
+    enabled: Boolean(activeOrg?.organization_id),
+  });
+
+  const createMutation = useMutation({
+    mutationFn: () =>
+      apiRequest('/templates', {
+        method: 'POST',
+        body: JSON.stringify({
+          name,
+          category,
+          body,
+          attachments: imageUrl.trim()
+            ? [{ type: 'image', name: 'Campaign Image', url: imageUrl.trim() }]
+            : [],
+        }),
+      }),
+    onSuccess: () => {
+      toast({ title: 'Template saved', type: 'success' });
+      setName('');
+      setImageUrl('');
+      qc.invalidateQueries({ queryKey: ['templates'] });
+    },
+    onError: (err: Error) => toast({ title: 'Failed', description: err.message, type: 'error' }),
+  });
+
+  const toggleFavMutation = useMutation({
+    mutationFn: (t: Template) =>
+      apiRequest(`/templates/${t.id}`, { method: 'PATCH', body: JSON.stringify({ is_favorite: !t.is_favorite }) }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['templates'] }),
+  });
+
+  const duplicateMutation = useMutation({
+    mutationFn: (id: string) => apiRequest(`/templates/${id}/duplicate`, { method: 'POST' }),
+    onSuccess: () => {
+      toast({ title: 'Template duplicated', type: 'success' });
+      qc.invalidateQueries({ queryKey: ['templates'] });
+    },
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: (id: string) => apiRequest(`/templates/${id}`, { method: 'DELETE' }),
+    onSuccess: () => {
+      toast({ title: 'Template deleted', type: 'success' });
+      qc.invalidateQueries({ queryKey: ['templates'] });
+    },
+  });
+
+  const previewText = body
+    .replace(/\{\{customer_name\}\}/g, 'Ramesh Gowda')
+    .replace(/\{\{company_name\}\}/g, 'Mysuru Timber Traders')
+    .replace(/\{\{product\}\}/g, 'Burma Teak Planks')
+    .replace(/\{\{order_number\}\}/g, 'HSM-2026-101')
+    .replace(/\{\{amount\}\}/g, '₹24,500')
+    .replace(/\{\{due_date\}\}/g, '31 Dec 2026')
+    .replace(/\{\{business_name\}\}/g, activeOrg?.organizations?.name || 'Hindustan Saw Mill')
+    .replace(/\{\{city\}\}/g, 'Mysuru');
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-2xl font-bold tracking-tight">Message Template Builder</h1>
+        <p className="text-sm text-stone-500">Create reusable WhatsApp templates with validated dynamic variables</p>
+      </div>
+
+      {/* Visual Editor + WhatsApp Live Preview */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        <Card>
+          <CardHeader>
+            <CardTitle>Create Template</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <Input placeholder="Template name (e.g. Order Ready)" value={name} onChange={(e) => setName(e.target.value)} />
+              <select
+                value={category}
+                onChange={(e) => setCategory(e.target.value)}
+                className="h-9 rounded-lg border border-stone-200 bg-white px-3 text-sm dark:border-stone-700 dark:bg-stone-900"
+              >
+                {CATEGORIES.map((c) => (
+                  <option key={c} value={c}>{c}</option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <p className="mb-1.5 text-xs font-medium text-stone-500">Insert Variable</p>
+              <div className="flex flex-wrap gap-1.5">
+                {VARIABLES.map((v) => (
+                  <button
+                    key={v}
+                    type="button"
+                    onClick={() => setBody((b) => `${b} {{${v}}}`)}
+                    className="rounded-lg border border-stone-200 bg-stone-50 px-2 py-1 text-xs font-mono hover:border-emerald-700 dark:border-stone-700 dark:bg-stone-800"
+                  >
+                    {`{{${v}}}`}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <textarea
+              rows={6}
+              value={body}
+              onChange={(e) => setBody(e.target.value)}
+              className="w-full rounded-xl border border-stone-200 bg-white p-3 text-sm focus:border-emerald-700 focus:outline-none dark:border-stone-700 dark:bg-stone-900"
+            />
+
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+              <Input
+                type="url"
+                placeholder="Optional Image URL (or upload a file →)"
+                value={imageUrl}
+                onChange={(e) => setImageUrl(e.target.value)}
+                className="flex-1"
+              />
+              <label className="inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-stone-200 bg-white px-3 text-xs font-medium text-stone-800 hover:bg-stone-50 shrink-0 dark:border-stone-700 dark:bg-stone-900 dark:text-stone-100">
+                <Upload className="h-3.5 w-3.5" />
+                {uploading ? 'Uploading...' : 'Upload Image'}
+                <input
+                  type="file"
+                  accept="image/*,.pdf"
+                  className="hidden"
+                  disabled={uploading}
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    setUploading(true);
+                    try {
+                      const fd = new FormData();
+                      fd.append('file', file);
+                      const res = await apiRequest<{ url: string }>('/templates/upload-media', {
+                        method: 'POST',
+                        body: fd,
+                      });
+                      setImageUrl(res.url);
+                      toast({ title: 'Image uploaded', type: 'success' });
+                    } catch (err) {
+                      toast({ title: 'Upload failed', description: (err as Error).message, type: 'error' });
+                    } finally {
+                      setUploading(false);
+                    }
+                  }}
+                />
+              </label>
+            </div>
+
+            <Button onClick={() => createMutation.mutate()} disabled={!name.trim() || createMutation.isPending}>
+              <Plus className="h-4 w-4" /> Save Template
+            </Button>
+          </CardContent>
+        </Card>
+
+        <Card className="bg-[#EFEAE2] dark:bg-stone-900">
+          <CardHeader>
+            <CardTitle>Live WhatsApp Preview</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <div className="max-w-sm rounded-2xl rounded-tl-sm bg-white p-3 text-sm text-stone-900 shadow-sm whitespace-pre-wrap dark:bg-emerald-950 dark:text-stone-100">
+              {imageUrl && (
+                <img
+                  src={imageUrl}
+                  alt="Template attachment"
+                  className="mb-2 max-h-48 w-full rounded-xl object-cover"
+                />
+              )}
+              {previewText}
+              <p className="mt-2 text-right text-[10px] text-stone-400">11:30 AM ✓✓</p>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+
+      {/* Saved Templates */}
+      <div className="space-y-4">
+        <div className="relative max-w-sm">
+          <Search className="absolute left-3 top-2.5 h-4 w-4 text-stone-400" />
+          <Input placeholder="Search templates..." value={search} onChange={(e) => setSearch(e.target.value)} className="pl-9" />
+        </div>
+
+        {(templatesQuery.data?.templates ?? []).length === 0 ? (
+          <EmptyState icon={FileText} title="No templates yet" description="Create your first message template above." />
+        ) : (
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+            {(templatesQuery.data?.templates ?? []).map((t) => (
+              <Card key={t.id} className="flex flex-col justify-between p-5">
+                <div>
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <h4 className="font-semibold">{t.name}</h4>
+                      <Badge className="mt-1">{t.category}</Badge>
+                    </div>
+                    <button onClick={() => toggleFavMutation.mutate(t)} className="text-amber-500">
+                      <Star className={`h-4 w-4 ${t.is_favorite ? 'fill-amber-400' : ''}`} />
+                    </button>
+                  </div>
+                  <p className="mt-3 text-xs text-stone-600 whitespace-pre-wrap line-clamp-4 dark:text-stone-400">
+                    {t.body}
+                  </p>
+                </div>
+                <div className="mt-4 flex justify-end gap-2 border-t border-stone-100 pt-3 dark:border-stone-800">
+                  <Button size="sm" variant="ghost" onClick={() => duplicateMutation.mutate(t.id)}>
+                    <Copy className="h-3.5 w-3.5" />
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={() => deleteMutation.mutate(t.id)}>
+                    <Trash2 className="h-3.5 w-3.5 text-red-600" />
+                  </Button>
+                </div>
+              </Card>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

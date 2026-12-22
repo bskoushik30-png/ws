@@ -1,0 +1,425 @@
+import { env } from '../config/env.js';
+import { getSupabaseAdmin, isSupabaseConfigured } from '../config/supabase.js';
+import { emitToOrganization } from '../sockets/socketServer.js';
+import { processDueScheduledJobs } from '../queues/messageQueue.js';
+import { normalizePhoneNumber } from '../services/phone.service.js';
+import { handleInboundAutomation } from '../services/automation.service.js';
+import {
+  IMessagingProvider,
+  MessageAckStatus,
+  ProviderEvents,
+  ProviderStatus,
+} from './messaging.interface.js';
+import { SimulatedMessagingProvider } from './simulated.provider.js';
+import { WhatsAppWebProvider } from './whatsappWeb.provider.js';
+
+const providers = new Map<string, IMessagingProvider>();
+
+function makeKey(orgId: string, userId = 'default'): string {
+  return `${orgId}:${userId}`;
+}
+
+function makeProviderEvents(userId = 'default'): ProviderEvents {
+  return {
+  onStatusChange: async (orgId, status) => {
+    emitToOrganization(orgId, 'whatsapp:status', { ...status, userId });
+    if (!isSupabaseConfigured() || userId === 'default') return;
+    const supabase = getSupabaseAdmin();
+    await supabase.from('whatsapp_connections').upsert(
+      {
+        organization_id: orgId,
+        user_id: userId,
+        provider_type: status.providerType,
+        status: status.state,
+        phone_number: status.phoneNumber ?? null,
+        account_name: status.accountName ?? null,
+        qr_expires_at: status.qrExpiresAt ?? null,
+        last_connected_at: status.state === 'connected' ? new Date().toISOString() : undefined,
+        last_error: status.lastError ?? null,
+      },
+      { onConflict: 'organization_id,user_id' }
+    );
+    if (status.state === 'connected') {
+      void processDueScheduledJobs();
+    }
+  },
+
+  onInboundMessage: async (orgId, msg) => {
+    if (!isSupabaseConfigured()) return;
+    const supabase = getSupabaseAdmin();
+    const direction = msg.direction ?? 'inbound';
+
+    // Wait briefly for outbound sends so sendOutboundMessage finishes writing external_id
+    if (direction === 'outbound') {
+      await new Promise((r) => setTimeout(r, 450));
+    }
+
+    if (msg.externalId) {
+      const { data: dup } = await supabase
+        .from('messages')
+        .select('id')
+        .eq('organization_id', orgId)
+        .eq('external_id', msg.externalId)
+        .maybeSingle();
+      if (dup) return;
+    }
+
+    const phone = normalizePhoneNumber(msg.fromPhone);
+    const normalizedPhone = phone.valid ? phone.normalized : msg.fromPhone;
+
+    let { data: contact } = await supabase
+      .from('contacts')
+      .select('id, customer_name')
+      .eq('organization_id', orgId)
+      .eq('phone_number', normalizedPhone)
+      .maybeSingle();
+
+    if (!contact) {
+      const { data: created } = await supabase
+        .from('contacts')
+        .insert({
+          organization_id: orgId,
+          customer_name: msg.senderName || normalizedPhone,
+          phone_number: normalizedPhone,
+          category: 'New customers',
+          source: 'whatsapp_inbound',
+        })
+        .select('id, customer_name')
+        .single();
+      contact = created;
+    } else if (msg.senderName && contact.customer_name.startsWith('+')) {
+      await supabase
+        .from('contacts')
+        .update({ customer_name: msg.senderName })
+        .eq('id', contact.id);
+      contact.customer_name = msg.senderName;
+    }
+    if (!contact) return;
+
+    let { data: conv } = await supabase
+      .from('conversations')
+      .select('id, unread_count')
+      .eq('organization_id', orgId)
+      .eq('contact_id', contact.id)
+      .maybeSingle();
+
+    if (!conv) {
+      const { data: createdConv } = await supabase
+        .from('conversations')
+        .insert({
+          organization_id: orgId,
+          contact_id: contact.id,
+          status: 'open',
+          unread_count: direction === 'inbound' ? 1 : 0,
+          last_message_at: msg.timestamp,
+          last_message_preview: msg.body.slice(0, 140),
+        })
+        .select('id, unread_count')
+        .single();
+      conv = createdConv;
+    } else {
+      await supabase
+        .from('conversations')
+        .update({
+          unread_count: direction === 'inbound' ? (conv.unread_count ?? 0) + 1 : conv.unread_count ?? 0,
+          status: 'open',
+          last_message_at: msg.timestamp,
+          last_message_preview: msg.body.slice(0, 140),
+        })
+        .eq('id', conv.id);
+    }
+    if (!conv) return;
+
+    const { data: savedMsg } = await supabase
+      .from('messages')
+      .insert({
+        organization_id: orgId,
+        conversation_id: conv.id,
+        contact_id: contact.id,
+        direction,
+        message_type: 'text',
+        body: msg.body,
+        status: direction === 'outbound' ? 'sent' : 'delivered',
+        external_id: msg.externalId,
+        sent_at: direction === 'outbound' ? msg.timestamp : null,
+        delivered_at: direction === 'inbound' ? msg.timestamp : null,
+      })
+      .select()
+      .single();
+
+    emitToOrganization(orgId, 'inbox:message', {
+      conversationId: conv.id,
+      message: savedMsg,
+    });
+
+    if (direction === 'inbound' && savedMsg?.id) {
+      void handleInboundAutomation({
+        organizationId: orgId,
+        contactId: contact.id,
+        conversationId: conv.id,
+        inboundMessageId: savedMsg.id,
+        messageBody: msg.body,
+      }).catch((err) => console.error('[Automation] Inbound trigger error:', err));
+    }
+  },
+
+  onMessageAck: async (orgId, ack: { externalId: string; status: MessageAckStatus }) => {
+    if (!isSupabaseConfigured()) return;
+    const supabase = getSupabaseAdmin();
+    const now = new Date().toISOString();
+    const updates: Record<string, unknown> = { status: ack.status };
+    if (ack.status === 'sent') updates.sent_at = now;
+    if (ack.status === 'delivered') updates.delivered_at = now;
+    if (ack.status === 'read') updates.read_at = now;
+    if (ack.status === 'failed') updates.failed_at = now;
+
+    const { data: updated } = await supabase
+      .from('messages')
+      .update(updates)
+      .eq('organization_id', orgId)
+      .eq('external_id', ack.externalId)
+      .select('id, conversation_id, status')
+      .maybeSingle();
+
+    if (updated) {
+      emitToOrganization(orgId, 'inbox:message_ack', updated);
+    }
+  },
+
+  onReadySync: (orgId) => {
+    void syncWhatsAppHistory(orgId, userId, { chatLimit: 25, messageLimit: 25 }).catch((err) =>
+      console.warn('[ProviderManager] Auto chat sync skipped:', err instanceof Error ? err.message : err)
+    );
+  },
+  };
+}
+
+export async function syncWhatsAppHistory(
+  orgId: string,
+  userId?: string,
+  opts?: { chatLimit?: number; messageLimit?: number }
+): Promise<{ chatsSynced: number; messagesSynced: number }> {
+  if (!isSupabaseConfigured()) return { chatsSynced: 0, messagesSynced: 0 };
+  const provider = await getProviderForSending(orgId, userId);
+  if (!provider.fetchRecentChats || provider.getStatus().state !== 'connected') {
+    throw new Error('WhatsApp Web is not connected. Link your WhatsApp first.');
+  }
+
+  const chats = await provider.fetchRecentChats(opts);
+  const supabase = getSupabaseAdmin();
+  let chatsSynced = 0;
+  let messagesSynced = 0;
+
+  for (const chat of chats) {
+    const phone = normalizePhoneNumber(chat.fromPhone);
+    const normalizedPhone = phone.valid ? phone.normalized : chat.fromPhone;
+
+    let { data: contact } = await supabase
+      .from('contacts')
+      .select('id, customer_name')
+      .eq('organization_id', orgId)
+      .eq('phone_number', normalizedPhone)
+      .maybeSingle();
+
+    if (!contact) {
+      const { data: created } = await supabase
+        .from('contacts')
+        .insert({
+          organization_id: orgId,
+          customer_name: chat.senderName || normalizedPhone,
+          phone_number: normalizedPhone,
+          category: 'New customers',
+          source: 'whatsapp_sync',
+        })
+        .select('id, customer_name')
+        .single();
+      contact = created;
+    } else if (chat.senderName && contact.customer_name.startsWith('+')) {
+      await supabase.from('contacts').update({ customer_name: chat.senderName }).eq('id', contact.id);
+    }
+    if (!contact) continue;
+
+    const latestMsg = chat.messages[chat.messages.length - 1];
+    let { data: conv } = await supabase
+      .from('conversations')
+      .select('id')
+      .eq('organization_id', orgId)
+      .eq('contact_id', contact.id)
+      .maybeSingle();
+
+    if (!conv) {
+      const { data: createdConv } = await supabase
+        .from('conversations')
+        .insert({
+          organization_id: orgId,
+          contact_id: contact.id,
+          status: 'open',
+          unread_count: chat.unreadCount,
+          last_message_at: latestMsg.timestamp,
+          last_message_preview: latestMsg.body.slice(0, 140),
+        })
+        .select('id')
+        .single();
+      conv = createdConv;
+    } else {
+      await supabase
+        .from('conversations')
+        .update({
+          unread_count: chat.unreadCount,
+          last_message_at: latestMsg.timestamp,
+          last_message_preview: latestMsg.body.slice(0, 140),
+        })
+        .eq('id', conv.id);
+    }
+    if (!conv) continue;
+
+    const { data: existingMsgs } = await supabase
+      .from('messages')
+      .select('external_id')
+      .eq('conversation_id', conv.id)
+      .not('external_id', 'is', null);
+
+    const existingIds = new Set((existingMsgs ?? []).map((m) => m.external_id));
+    const toInsert = chat.messages
+      .filter((m) => !existingIds.has(m.externalId))
+      .map((m) => ({
+        organization_id: orgId,
+        conversation_id: conv!.id,
+        contact_id: contact!.id,
+        direction: m.direction,
+        message_type: 'text',
+        body: m.body,
+        status: m.status,
+        external_id: m.externalId,
+        created_at: m.timestamp,
+        sent_at: m.direction === 'outbound' ? m.timestamp : null,
+        delivered_at: m.status === 'delivered' || m.status === 'read' ? m.timestamp : null,
+        read_at: m.status === 'read' ? m.timestamp : null,
+      }));
+
+    if (toInsert.length > 0) {
+      await supabase.from('messages').insert(toInsert);
+      messagesSynced += toInsert.length;
+    }
+    chatsSynced += 1;
+  }
+
+  if (messagesSynced > 0 || chatsSynced > 0) {
+    emitToOrganization(orgId, 'inbox:message', { synced: true });
+  }
+  return { chatsSynced, messagesSynced };
+}
+
+export async function getOrCreateProvider(orgId: string, userId = 'default'): Promise<IMessagingProvider> {
+  const key = makeKey(orgId, userId);
+  const existing = providers.get(key);
+  if (existing) return existing;
+
+  let useRealWeb = env.WHATSAPP_PROVIDER === 'whatsapp_web';
+  if (isSupabaseConfigured()) {
+    const supabase = getSupabaseAdmin();
+    const { data: settings } = await supabase
+      .from('organization_settings')
+      .select('live_messaging_enabled, unofficial_risk_acknowledged_at')
+      .eq('organization_id', orgId)
+      .maybeSingle();
+    if (!settings?.live_messaging_enabled || !settings?.unofficial_risk_acknowledged_at) {
+      useRealWeb = false;
+    }
+  }
+
+  const events = makeProviderEvents(userId);
+  const provider = useRealWeb
+    ? new WhatsAppWebProvider(orgId, events, userId)
+    : new SimulatedMessagingProvider(orgId, events);
+
+  providers.set(key, provider);
+  return provider;
+}
+
+export async function getProviderForSending(orgId: string, userId?: string): Promise<IMessagingProvider> {
+  if (userId) {
+    const userProvider = providers.get(makeKey(orgId, userId));
+    if (userProvider && userProvider.getStatus().state === 'connected') {
+      return userProvider;
+    }
+  }
+  // Fallback to any connected session in the organization
+  for (const [key, prov] of providers.entries()) {
+    if (key.startsWith(`${orgId}:`) && prov.getStatus().state === 'connected') {
+      return prov;
+    }
+  }
+  return getOrCreateProvider(orgId, userId || 'default');
+}
+
+export async function switchProviderMode(orgId: string, userId = 'default'): Promise<IMessagingProvider> {
+  const key = makeKey(orgId, userId);
+  const old = providers.get(key);
+  if (old) {
+    await old.logout(orgId).catch(() => {});
+    providers.delete(key);
+  }
+  return getOrCreateProvider(orgId, userId);
+}
+
+export function getProviderStatusSync(orgId: string, userId?: string): ProviderStatus {
+  if (userId) {
+    const existing = providers.get(makeKey(orgId, userId));
+    return existing
+      ? existing.getStatus()
+      : { state: 'disconnected', providerType: env.WHATSAPP_PROVIDER };
+  }
+  for (const [key, prov] of providers.entries()) {
+    if (key.startsWith(`${orgId}:`) && prov.getStatus().state === 'connected') {
+      return prov.getStatus();
+    }
+  }
+  return {
+    state: 'disconnected',
+    providerType: env.WHATSAPP_PROVIDER,
+  };
+}
+
+export async function destroyAllProviders(): Promise<void> {
+  for (const provider of providers.values()) {
+    if (provider.destroy) {
+      await provider.destroy().catch(() => {});
+    }
+  }
+}
+
+/**
+ * Automatically restores previously connected WhatsApp Web sessions on backend startup
+ * so sessions survive server restarts without re-scanning the QR code.
+ */
+export async function restoreSavedSessions(): Promise<void> {
+  if (!isSupabaseConfigured() || env.WHATSAPP_PROVIDER !== 'whatsapp_web') return;
+  try {
+    const supabase = getSupabaseAdmin();
+    const { data: conns } = await supabase
+      .from('whatsapp_connections')
+      .select('organization_id, user_id')
+      .eq('provider_type', 'whatsapp_web')
+      .not('user_id', 'is', null)
+      .in('status', ['connected', 'reconnecting']);
+
+    const seenKeys = new Set<string>();
+    for (const c of conns ?? []) {
+      const uid = c.user_id || 'default';
+      const key = makeKey(c.organization_id, uid);
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+
+      const provider = await getOrCreateProvider(c.organization_id, uid);
+      if (provider.type === 'whatsapp_web') {
+        console.log(`[ProviderManager] Auto-restoring WhatsApp session for org ${c.organization_id} user ${uid}`);
+        await provider.connect(c.organization_id).catch((err) => {
+          console.warn(`[ProviderManager] Failed to auto-restore org ${c.organization_id}:`, err);
+        });
+      }
+    }
+  } catch (err) {
+    console.warn('[ProviderManager] restoreSavedSessions skipped:', err);
+  }
+}
