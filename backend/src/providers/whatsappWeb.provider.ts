@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import crypto from 'node:crypto';
 import QRCode from 'qrcode';
 import pkg from 'whatsapp-web.js';
-import { env } from '../config/env.js';
+import { env, getUploadsDir } from '../config/env.js';
 import {
   IMessagingProvider,
   MessageAckStatus,
@@ -474,7 +474,7 @@ export class WhatsAppWebProvider implements IMessagingProvider {
         let media;
         const uploadsMatch = payload.mediaUrl.match(/\/uploads\/([a-zA-Z0-9._-]+)$/);
         if (uploadsMatch) {
-          media = MessageMedia.fromFilePath(path.resolve('uploads', uploadsMatch[1]));
+          media = MessageMedia.fromFilePath(path.join(getUploadsDir(), uploadsMatch[1]));
         } else {
           media = await MessageMedia.fromUrl(payload.mediaUrl, { unsafeMime: true });
         }

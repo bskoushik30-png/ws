@@ -2,7 +2,7 @@ import path from 'node:path';
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
-import { env } from './config/env.js';
+import { env, getUploadsDir } from './config/env.js';
 import { apiRateLimiter, authRateLimiter } from './middleware/rateLimit.js';
 import { errorHandler } from './middleware/errorHandler.js';
 import { healthRouter } from './routes/health.routes.js';
@@ -31,7 +31,7 @@ export function createApp() {
       credentials: true,
     })
   );
-  app.use('/uploads', express.static(path.resolve('uploads')));
+  app.use('/uploads', express.static(getUploadsDir()));
   app.use(express.json({ limit: '10mb' }));
   app.use(apiRateLimiter);
 

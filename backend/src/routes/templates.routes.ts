@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import { Router } from 'express';
 import multer from 'multer';
 import { z } from 'zod';
+import { getUploadsDir } from '../config/env.js';
 import { getSupabaseAdmin } from '../config/supabase.js';
 import { AuthenticatedRequest, requireAuth } from '../middleware/auth.js';
 import { requirePermission } from '../middleware/rbac.js';
@@ -44,7 +45,7 @@ templatesRouter.post('/upload-media', requirePermission('manage_templates'), med
     if (!req.file) throw new AppError(400, 'Image or document file is required');
     const ext = path.extname(req.file.originalname) || '.jpg';
     const filename = `${crypto.randomUUID()}${ext}`;
-    const uploadsDir = path.resolve('uploads');
+    const uploadsDir = getUploadsDir();
     await fs.mkdir(uploadsDir, { recursive: true });
     await fs.writeFile(path.join(uploadsDir, filename), req.file.buffer);
 

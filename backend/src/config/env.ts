@@ -1,3 +1,4 @@
+import path from 'node:path';
 import dotenv from 'dotenv';
 import { z } from 'zod';
 
@@ -26,3 +27,7 @@ const envSchema = z.object({
 });
 
 export const env = envSchema.parse(process.env);
+
+export function getUploadsDir(): string {
+  return path.resolve(env.WWEBJS_SESSION_DIR, 'uploads');
+}
