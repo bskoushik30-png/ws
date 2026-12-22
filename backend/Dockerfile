@@ -1,6 +1,6 @@
 FROM node:22-slim
 
-# Install Chromium dependencies for Puppeteer / whatsapp-web.js
+# Install Chromium and system libraries required by Puppeteer / whatsapp-web.js
 RUN apt-get update && apt-get install -y \
   chromium \
   fonts-liberation \
@@ -23,15 +23,17 @@ RUN apt-get update && apt-get install -y \
   --no-install-recommends && rm -rf /var/lib/apt/lists/*
 
 ENV PUPPETEER_SKIP_CHROMIUM_DOWNLOAD=true \
-    PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium
+    PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium \
+    NODE_ENV=production
 
 WORKDIR /app
-COPY package*.json ./
-RUN npm ci --omit=dev
+
+COPY package.json ./
+RUN npm install
+
 COPY tsconfig.json ./
 COPY src ./src
-RUN npm run build
+RUN npm run build && npm prune --omit=dev && mkdir -p /app/uploads /app/.wwebjs_auth
 
-VOLUME ["/app/.wwebjs_auth"]
-EXPOSE 4000
+EXPOSE 4500
 CMD ["node", "dist/index.js"]

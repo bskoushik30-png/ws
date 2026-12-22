@@ -1,0 +1,10 @@
+node_modules
+backend
+supabase
+docs
+deploy
+uploads
+.wwebjs_auth
+.wwebjs_cache
+docker-compose.yml
+*.log

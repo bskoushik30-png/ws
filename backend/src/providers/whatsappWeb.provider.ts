@@ -98,6 +98,7 @@ export class WhatsAppWebProvider implements IMessagingProvider {
       authTimeoutMs: 60_000,
       puppeteer: {
         headless: true,
+        executablePath: process.env.PUPPETEER_EXECUTABLE_PATH || undefined,
         args: [
           '--no-sandbox',
           '--disable-setuid-sandbox',
