@@ -124,11 +124,11 @@ campaignsRouter.get('/:id', requirePermission('create_campaigns'), async (req: A
   }
 });
 
-async function dispatchCampaignRecipients(
+export async function dispatchCampaignRecipients(
   orgId: string,
   campaignId: string,
   templateId: string,
-  userId: string
+  userId?: string
 ) {
   const supabase = getSupabaseAdmin();
   const [{ data: recipients }, { data: template }] = await Promise.all([
@@ -200,13 +200,8 @@ campaignsRouter.post('/:id/approve', requirePermission('approve_campaigns'), asy
 
     if (sendNow) {
       await dispatchCampaignRecipients(orgId, campaignId, campaign.template_id, req.user!.id);
-    } else {
-      setTimeout(() => {
-        void dispatchCampaignRecipients(orgId, campaignId, campaign.template_id, req.user!.id).catch((err) =>
-          console.error('[Campaign] Scheduled dispatch error:', err)
-        );
-      }, Math.min(delayMs, 2_147_483_647));
     }
+    // Scheduled campaigns are picked up persistently every 15s by processDueScheduledJobs()
 
     res.json({ approved: true, dispatchedImmediately: sendNow });
   } catch (err) {

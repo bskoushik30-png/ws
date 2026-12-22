@@ -3,6 +3,7 @@ import { getRedisConnection } from '../config/redis.js';
 import { getSupabaseAdmin, isSupabaseConfigured } from '../config/supabase.js';
 import { sendOutboundMessage } from '../services/messaging.service.js';
 import { getProviderStatusSync } from '../providers/providerManager.js';
+import { dispatchCampaignRecipients } from '../routes/campaigns.routes.js';
 import { env } from '../config/env.js';
 
 export const SCHEDULED_QUEUE_NAME = 'hindustan-connect-scheduled';
@@ -70,6 +71,39 @@ export async function processDueScheduledJobs(): Promise<void> {
   try {
     const supabase = getSupabaseAdmin();
     const nowIso = new Date().toISOString();
+
+    // 1. Dispatch any due scheduled campaigns (survives server restarts & waits for WhatsApp connection)
+    const { data: dueCampaigns } = await supabase
+      .from('campaigns')
+      .select('id, organization_id, template_id, approved_by, created_by')
+      .eq('status', 'scheduled')
+      .lte('scheduled_at', nowIso)
+      .order('scheduled_at', { ascending: true })
+      .limit(10);
+
+    for (const camp of dueCampaigns ?? []) {
+      const providerStatus = getProviderStatusSync(camp.organization_id);
+      if (providerStatus.state !== 'connected') {
+        continue;
+      }
+      const { data: claimedCamp } = await supabase
+        .from('campaigns')
+        .update({ status: 'running' })
+        .eq('id', camp.id)
+        .eq('status', 'scheduled')
+        .select('id')
+        .maybeSingle();
+      if (!claimedCamp) continue;
+
+      await dispatchCampaignRecipients(
+        camp.organization_id,
+        camp.id,
+        camp.template_id,
+        camp.approved_by ?? camp.created_by ?? undefined
+      ).catch((err) => console.error('[Campaign] Scheduled dispatch error:', err));
+    }
+
+    // 2. Dispatch any due individual scheduled_jobs
     const { data: dueJobs, error } = await supabase
       .from('scheduled_jobs')
       .select('*')
