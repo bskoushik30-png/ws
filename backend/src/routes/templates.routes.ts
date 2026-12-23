@@ -45,13 +45,42 @@ templatesRouter.post('/upload-media', requirePermission('manage_templates'), med
     if (!req.file) throw new AppError(400, 'Image or document file is required');
     const ext = path.extname(req.file.originalname) || '.jpg';
     const filename = `${crypto.randomUUID()}${ext}`;
+    const isImage = /\.(jpg|jpeg|png|webp|gif)$/i.test(ext);
+    const contentType = req.file.mimetype || (isImage ? 'image/jpeg' : 'application/octet-stream');
+
+    // Primary: Supabase Storage (uses 0 MB on Railway's volume and returns a permanent public URL)
+    const supabase = getSupabaseAdmin();
+    const bucket = 'template-media';
+    const { data: buckets } = await supabase.storage.listBuckets();
+    if (!(buckets ?? []).some((b) => b.name === bucket)) {
+      await supabase.storage.createBucket(bucket, { public: true }).catch(() => {});
+    }
+
+    const { error: uploadErr } = await supabase.storage
+      .from(bucket)
+      .upload(filename, req.file.buffer, {
+        contentType,
+        upsert: true,
+      });
+
+    if (!uploadErr) {
+      const { data: pub } = supabase.storage.from(bucket).getPublicUrl(filename);
+      res.status(201).json({
+        url: pub.publicUrl,
+        name: req.file.originalname,
+        type: isImage ? 'image' : 'document',
+      });
+      return;
+    }
+
+    // Fallback to local uploads dir only if Supabase Storage fails
+    console.warn('[Templates] Supabase Storage upload failed, falling back to local disk:', uploadErr.message);
     const uploadsDir = getUploadsDir();
     await fs.mkdir(uploadsDir, { recursive: true });
     await fs.writeFile(path.join(uploadsDir, filename), req.file.buffer);
 
     const baseUrl = `${req.protocol}://${req.get('host')}`;
     const url = `${baseUrl}/uploads/${filename}`;
-    const isImage = /\.(jpg|jpeg|png|webp|gif)$/i.test(ext);
 
     res.status(201).json({
       url,
