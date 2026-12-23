@@ -99,10 +99,13 @@ export class WhatsAppWebProvider implements IMessagingProvider {
       puppeteer: {
         headless: true,
         executablePath: process.env.PUPPETEER_EXECUTABLE_PATH || undefined,
+        protocolTimeout: 60_000,
         args: [
           '--no-sandbox',
           '--disable-setuid-sandbox',
           '--disable-dev-shm-usage',
+          '--disable-gpu',
+          '--disable-software-rasterizer',
         ],
       },
     });
@@ -450,17 +453,14 @@ export class WhatsAppWebProvider implements IMessagingProvider {
         ),
       ]);
 
+    const t0 = Date.now();
     try {
       const digits = payload.toPhone.replace(/\D/g, '');
-      let chatId = payload.chatId;
-      if (!chatId) {
-        const numberId = await withTimeout(
-          client.getNumberId(digits).catch(() => null),
-          8_000,
-          'WhatsApp number lookup'
-        ).catch(() => null);
-        chatId = numberId?._serialized ?? (digits.length >= 14 ? `${digits}@lid` : `${digits}@c.us`);
-      }
+      // Skip blocking getNumberId() RPC which can stall Puppeteer's main thread on Linux containers
+      const chatId =
+        payload.chatId || (digits.length >= 14 ? `${digits}@lid` : `${digits}@c.us`);
+
+      console.log(`[WhatsAppWebProvider] sendMessage start chatId=${chatId} hasMedia=${Boolean(payload.mediaUrl)}`);
 
       let sentMsg;
       if (payload.mediaUrl) {
@@ -475,25 +475,31 @@ export class WhatsAppWebProvider implements IMessagingProvider {
           client.sendMessage(chatId, media, {
             caption: payload.body,
             sendSeen: false,
+            linkPreview: false,
           }),
-          25_000,
+          30_000,
           'WhatsApp media send'
         );
       } else {
         sentMsg = await withTimeout(
           client.sendMessage(chatId, payload.body, {
             sendSeen: false,
+            linkPreview: false,
           }),
-          25_000,
+          30_000,
           'WhatsApp send'
         );
       }
+      console.log(`[WhatsAppWebProvider] sendMessage ok chatId=${chatId} t=${Date.now() - t0}ms id=${sentMsg.id._serialized}`);
       return { externalId: sentMsg.id._serialized, status: 'sent' };
     } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to send message';
+      const sockState = await withTimeout(client.getState().catch(() => 'UNKNOWN'), 3_000, 'getState').catch(() => 'TIMEOUT');
+      console.error(`[WhatsAppWebProvider] sendMessage failed t=${Date.now() - t0}ms state=${sockState} err=${msg}`);
       return {
         externalId: '',
         status: 'failed',
-        error: err instanceof Error ? err.message : 'Failed to send message',
+        error: msg,
       };
     }
   }
