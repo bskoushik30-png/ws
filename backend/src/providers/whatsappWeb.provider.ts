@@ -183,7 +183,7 @@ export class WhatsAppWebProvider implements IMessagingProvider {
           if (this.client === client && this.status.state === 'connected') {
             this.events.onReadySync?.(orgId);
           }
-        }, 1500);
+        }, 4000);
       });
 
       client.on('ready', () => {
@@ -207,7 +207,7 @@ export class WhatsAppWebProvider implements IMessagingProvider {
           if (this.client === client && this.status.state === 'connected') {
             this.events.onReadySync?.(orgId);
           }
-        }, 1500);
+        }, 4000);
       });
 
       client.on('auth_failure', (msg: string) => {
@@ -225,7 +225,7 @@ export class WhatsAppWebProvider implements IMessagingProvider {
           if (this.client === client && this.status.state === 'connected') {
             this.events.onReadySync?.(orgId);
           }
-        }, 1500);
+        }, 4000);
       });
 
       client.on('disconnected', async (reason: string) => {
@@ -280,7 +280,7 @@ export class WhatsAppWebProvider implements IMessagingProvider {
           if (this.client === client && this.status.state === 'connected') {
             this.events.onReadySync?.(orgId);
           }
-        }, 1500);
+        }, 4000);
       });
 
       client.on('message_create', async (msg) => {
@@ -457,7 +457,8 @@ export class WhatsAppWebProvider implements IMessagingProvider {
   }
 
   async sendMessage(payload: SendMessagePayload): Promise<SendMessageResult> {
-    if (!this.client || this.status.state !== 'connected') {
+    const client = this.client;
+    if (!client || this.status.state !== 'connected') {
       return { externalId: '', status: 'failed', error: 'WhatsApp Web is not connected' };
     }
 
@@ -465,7 +466,7 @@ export class WhatsAppWebProvider implements IMessagingProvider {
       const digits = payload.toPhone.replace(/\D/g, '');
       let chatId = payload.chatId;
       if (!chatId) {
-        const numberId = await this.client.getNumberId(digits).catch(() => null);
+        const numberId = await client.getNumberId(digits).catch(() => null);
         chatId = numberId?._serialized ?? (digits.length >= 14 ? `${digits}@lid` : `${digits}@c.us`);
       }
 
@@ -478,12 +479,12 @@ export class WhatsAppWebProvider implements IMessagingProvider {
         } else {
           media = await MessageMedia.fromUrl(payload.mediaUrl, { unsafeMime: true });
         }
-        sentMsg = await this.client.sendMessage(chatId, media, {
+        sentMsg = await client.sendMessage(chatId, media, {
           caption: payload.body,
           sendSeen: false,
         });
       } else {
-        sentMsg = await this.client.sendMessage(chatId, payload.body, {
+        sentMsg = await client.sendMessage(chatId, payload.body, {
           sendSeen: false,
         });
       }

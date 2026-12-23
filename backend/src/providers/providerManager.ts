@@ -187,7 +187,7 @@ function makeProviderEvents(userId = 'default'): ProviderEvents {
   },
 
   onReadySync: (orgId) => {
-    void syncWhatsAppHistory(orgId, userId, { chatLimit: 25, messageLimit: 25 }).catch((err) =>
+    void syncWhatsAppHistory(orgId, userId, { chatLimit: 10, messageLimit: 15 }).catch((err) =>
       console.warn('[ProviderManager] Auto chat sync skipped:', err instanceof Error ? err.message : err)
     );
   },
