@@ -80,6 +80,18 @@ export class WhatsAppWebProvider implements IMessagingProvider {
     for (const lockFile of ['SingletonLock', 'SingletonCookie', 'SingletonSocket', 'lockfile']) {
       await fs.rm(path.join(sessionPath, lockFile), { force: true }).catch(() => {});
     }
+    // Remove disposable Chromium caches to keep Railway volume usage low (never touches auth/IndexedDB)
+    for (const cacheRel of [
+      path.join('Default', 'Cache'),
+      path.join('Default', 'Code Cache'),
+      path.join('Default', 'GPUCache'),
+      path.join('Default', 'DawnCache'),
+      path.join('Default', 'DawnGraphiteCache'),
+      path.join('Default', 'DawnWebGPUCache'),
+      path.join('Default', 'Service Worker', 'CacheStorage'),
+    ]) {
+      await fs.rm(path.join(sessionPath, cacheRel), { recursive: true, force: true }).catch(() => {});
+    }
   }
 
   private buildClient() {
@@ -496,6 +508,9 @@ export class WhatsAppWebProvider implements IMessagingProvider {
       const msg = err instanceof Error ? err.message : 'Failed to send message';
       const sockState = await withTimeout(client.getState().catch(() => 'UNKNOWN'), 3_000, 'getState').catch(() => 'TIMEOUT');
       console.error(`[WhatsAppWebProvider] sendMessage failed t=${Date.now() - t0}ms state=${sockState} err=${msg}`);
+      if (sockState === 'TIMEOUT') {
+        console.warn(`[WhatsAppWebProvider] Chromium appears frozen for user=${this.userId}; consider growing volume or restarting session`);
+      }
       return {
         externalId: '',
         status: 'failed',
