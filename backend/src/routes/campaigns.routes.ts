@@ -6,7 +6,7 @@ import { getSupabaseAdmin } from '../config/supabase.js';
 import { AuthenticatedRequest, requireAuth } from '../middleware/auth.js';
 import { requirePermission } from '../middleware/rbac.js';
 import { AppError } from '../middleware/errorHandler.js';
-import { evaluateEligibility } from '../services/consent.service.js';
+import { checkContactMessagingEligibility } from '../services/consent.service.js';
 import { renderTemplateBody } from '../services/template.service.js';
 import { sendOutboundMessage } from '../services/messaging.service.js';
 import { recordAuditLog } from '../services/audit.service.js';
@@ -21,8 +21,7 @@ campaignsRouter.get('/', requirePermission('create_campaigns'), async (req: Auth
       .from('campaigns')
       .select('*, message_templates(name)')
       .eq('organization_id', req.organizationId!)
-      .order('created_at', { ascending: false })
-      .limit(50);
+      .order('created_at', { ascending: false });
     if (error) throw new AppError(500, error.message);
     res.json({ campaigns: data ?? [] });
   } catch (err) {
@@ -38,43 +37,19 @@ const createCampaignSchema = z.object({
   scheduledAt: z.string().datetime().optional().nullable(),
 });
 
-function chunkArray<T>(arr: T[], size: number): T[][] {
-  const chunks: T[][] = [];
-  for (let i = 0; i < arr.length; i += size) {
-    chunks.push(arr.slice(i, i + size));
-  }
-  return chunks;
-}
-
 campaignsRouter.post('/', requirePermission('create_campaigns'), async (req: AuthenticatedRequest, res, next) => {
   try {
     const orgId = req.organizationId!;
     const input = createCampaignSchema.parse(req.body);
     const supabase = getSupabaseAdmin();
 
-    const [{ data: template }, { data: settings }] = await Promise.all([
+    const [{ data: template }, { data: settings }, { data: contacts }] = await Promise.all([
       supabase.from('message_templates').select('*').eq('organization_id', orgId).eq('id', input.templateId).single(),
       supabase.from('organization_settings').select('business_name').eq('organization_id', orgId).maybeSingle(),
+      supabase.from('contacts').select('*').eq('organization_id', orgId).in('id', input.contactIds),
     ]);
 
     if (!template) throw new AppError(404, 'Template not found');
-
-    // Batch fetch contacts, consents, and opt-outs in chunks of 150 IDs (safe for PostgREST URL limits & 3,000+ contacts)
-    const idChunks = chunkArray(Array.from(new Set(input.contactIds)), 150);
-    const contacts: Array<Record<string, any>> = [];
-    const consentMap = new Map<string, boolean>();
-    const optOutSet = new Set<string>();
-
-    for (const chunk of idChunks) {
-      const [cRes, consRes, optRes] = await Promise.all([
-        supabase.from('contacts').select('*').eq('organization_id', orgId).in('id', chunk),
-        supabase.from('contact_consents').select('contact_id, consented').eq('organization_id', orgId).in('contact_id', chunk),
-        supabase.from('contact_opt_outs').select('contact_id').eq('organization_id', orgId).in('contact_id', chunk),
-      ]);
-      if (cRes.data) contacts.push(...cRes.data);
-      for (const row of consRes.data ?? []) consentMap.set(row.contact_id, Boolean(row.consented));
-      for (const row of optRes.data ?? []) optOutSet.add(row.contact_id);
-    }
 
     const businessName = settings?.business_name || 'Hindustan Saw Mill';
     const recipientRows: Array<{
@@ -86,8 +61,8 @@ campaignsRouter.post('/', requirePermission('create_campaigns'), async (req: Aut
     }> = [];
     let excludedCount = 0;
 
-    for (const c of contacts) {
-      const eligibility = evaluateEligibility(consentMap.get(c.id), optOutSet.has(c.id));
+    for (const c of contacts ?? []) {
+      const eligibility = await checkContactMessagingEligibility(orgId, c.id);
       const rendered = renderTemplateBody(template.body, {
         customer_name: c.customer_name,
         company_name: c.company_name,
@@ -127,13 +102,8 @@ campaignsRouter.post('/', requirePermission('create_campaigns'), async (req: Aut
       .single();
 
     if (error || !campaign) throw new AppError(500, error?.message ?? 'Failed to create campaign');
-
-    for (const batch of chunkArray(recipientRows, 500)) {
-      await supabase
-        .from('campaign_recipients')
-        .insert(batch.map((r) => ({ ...r, campaign_id: campaign.id })));
-    }
-    res.status(201).json({ campaign, recipients: recipientRows.slice(0, 50) });
+    await supabase.from('campaign_recipients').insert(recipientRows.map((r) => ({ ...r, campaign_id: campaign.id })));
+    res.status(201).json({ campaign, recipients: recipientRows });
   } catch (err) {
     next(err);
   }
@@ -180,31 +150,10 @@ export async function dispatchCampaignRecipients(
 
   let sentCount = 0;
   let failedCount = 0;
-  let finalStatus: 'completed' | 'paused' | 'cancelled' = 'completed';
-  const list = recipients ?? [];
-  console.log(`[Campaign] Dispatching ${list.length} recipient(s) for campaign=${campaignId}`);
+  console.log(`[Campaign] Dispatching ${recipients?.length ?? 0} recipient(s) for campaign=${campaignId}`);
 
   try {
-    for (let i = 0; i < list.length; i++) {
-      // Every 5 sends, check for pause/cancel and persist live progress
-      if (i > 0 && i % 5 === 0) {
-        const { data: cur } = await supabase
-          .from('campaigns')
-          .select('status')
-          .eq('id', campaignId)
-          .maybeSingle();
-        if (cur?.status === 'paused' || cur?.status === 'cancelled') {
-          finalStatus = cur.status;
-          console.log(`[Campaign] Stopping campaign=${campaignId} early: status=${cur.status}`);
-          break;
-        }
-        await supabase
-          .from('campaigns')
-          .update({ sent_count: sentCount, failed_count: failedCount })
-          .eq('id', campaignId);
-      }
-
-      const r = list[i];
+    for (const r of recipients ?? []) {
       try {
         const idempotencyKey = crypto.createHash('sha256').update(`campaign:${campaignId}:contact:${r.contact_id}`).digest('hex');
         const msg = await sendOutboundMessage({
@@ -227,18 +176,10 @@ export async function dispatchCampaignRecipients(
         failedCount += 1;
         await supabase.from('campaign_recipients').update({ status: 'failed' }).eq('id', r.id);
       }
-
-      // Yield briefly between sends so Socket.IO / HTTP / Chromium stay responsive
-      if (i < list.length - 1) {
-        await new Promise((res) => setTimeout(res, 150));
-      }
     }
   } finally {
-    await supabase
-      .from('campaigns')
-      .update({ status: finalStatus, sent_count: sentCount, failed_count: failedCount })
-      .eq('id', campaignId);
-    console.log(`[Campaign] Finished campaign=${campaignId}: status=${finalStatus} sent=${sentCount} failed=${failedCount}`);
+    await supabase.from('campaigns').update({ status: 'completed', sent_count: sentCount, failed_count: failedCount }).eq('id', campaignId);
+    console.log(`[Campaign] Finished campaign=${campaignId}: sent=${sentCount} failed=${failedCount}`);
   }
 }
 
@@ -264,14 +205,7 @@ campaignsRouter.post('/:id/approve', requirePermission('approve_campaigns'), asy
     await recordAuditLog({ organizationId: orgId, actorUserId: req.user!.id, action: 'campaign.approved', resourceType: 'campaign', resourceId: campaignId });
 
     if (sendNow) {
-      if ((campaign.total_recipients ?? 0) > 5) {
-        // Dispatch large campaigns asynchronously so HTTP approve returns immediately without timing out
-        void dispatchCampaignRecipients(orgId, campaignId, campaign.template_id, req.user!.id).catch((err) =>
-          console.error('[Campaign] Async dispatch error:', err)
-        );
-      } else {
-        await dispatchCampaignRecipients(orgId, campaignId, campaign.template_id, req.user!.id);
-      }
+      await dispatchCampaignRecipients(orgId, campaignId, campaign.template_id, req.user!.id);
     }
     // Scheduled campaigns are picked up persistently every 15s by processDueScheduledJobs()
 

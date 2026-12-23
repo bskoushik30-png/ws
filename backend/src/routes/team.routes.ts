@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { getSupabaseAdmin } from '../config/supabase.js';
 import { AuthenticatedRequest, requireAuth } from '../middleware/auth.js';
-import { invalidateRbacCache, requirePermission } from '../middleware/rbac.js';
+import { requirePermission } from '../middleware/rbac.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { recordAuditLog } from '../services/audit.service.js';
 import { syncConversionsToTallyCrm } from '../services/crmSync.service.js';
@@ -38,8 +38,6 @@ teamRouter.patch('/members/:id/role', requirePermission('manage_team'), async (r
       .single();
 
     if (error || !data) throw new AppError(404, 'Member not found');
-
-    invalidateRbacCache(data.user_id, req.organizationId!);
 
     await recordAuditLog({
       organizationId: req.organizationId!,

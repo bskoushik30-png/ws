@@ -17,10 +17,7 @@ dashboardRouter.get('/summary', async (req: AuthenticatedRequest, res, next) => 
     const [
       contactsRes,
       consentedRes,
-      sentRes,
-      deliveredRes,
-      readRes,
-      failedRes,
+      messagesRes,
       pendingConvRes,
       scheduledRes,
       campaignsRes,
@@ -37,28 +34,8 @@ dashboardRouter.get('/summary', async (req: AuthenticatedRequest, res, next) => 
         .eq('consented', true),
       supabase
         .from('messages')
-        .select('id', { count: 'exact', head: true })
-        .eq('organization_id', orgId)
-        .eq('direction', 'outbound')
-        .in('status', ['sent', 'delivered', 'read']),
-      supabase
-        .from('messages')
-        .select('id', { count: 'exact', head: true })
-        .eq('organization_id', orgId)
-        .eq('direction', 'outbound')
-        .in('status', ['delivered', 'read']),
-      supabase
-        .from('messages')
-        .select('id', { count: 'exact', head: true })
-        .eq('organization_id', orgId)
-        .eq('direction', 'outbound')
-        .eq('status', 'read'),
-      supabase
-        .from('messages')
-        .select('id', { count: 'exact', head: true })
-        .eq('organization_id', orgId)
-        .eq('direction', 'outbound')
-        .eq('status', 'failed'),
+        .select('status, direction')
+        .eq('organization_id', orgId),
       supabase
         .from('conversations')
         .select('id', { count: 'exact', head: true })
@@ -83,7 +60,6 @@ dashboardRouter.get('/summary', async (req: AuthenticatedRequest, res, next) => 
         .from('whatsapp_connections')
         .select('status, provider_type, phone_number, account_name, last_connected_at')
         .eq('organization_id', orgId)
-        .limit(1)
         .maybeSingle(),
       supabase
         .from('audit_logs')
@@ -100,14 +76,21 @@ dashboardRouter.get('/summary', async (req: AuthenticatedRequest, res, next) => 
         .limit(6),
     ]);
 
+    const msgs = messagesRes.data ?? [];
+    const outbound = msgs.filter((m) => m.direction === 'outbound');
+    const sent = outbound.filter((m) => ['sent', 'delivered', 'read'].includes(m.status)).length;
+    const delivered = outbound.filter((m) => ['delivered', 'read'].includes(m.status)).length;
+    const read = outbound.filter((m) => m.status === 'read').length;
+    const failed = outbound.filter((m) => m.status === 'failed').length;
+
     res.json({
       kpis: {
         totalContacts: contactsRes.count ?? 0,
         consentedContacts: consentedRes.count ?? 0,
-        messagesSent: sentRes.count ?? 0,
-        messagesDelivered: deliveredRes.count ?? 0,
-        messagesRead: readRes.count ?? 0,
-        failedMessages: failedRes.count ?? 0,
+        messagesSent: sent,
+        messagesDelivered: delivered,
+        messagesRead: read,
+        failedMessages: failed,
         pendingReplies: pendingConvRes.count ?? 0,
         scheduledMessages: scheduledRes.count ?? 0,
         activeCampaigns: campaignsRes.count ?? 0,

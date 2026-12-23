@@ -30,7 +30,6 @@ export function createApp() {
     cors({
       origin: env.FRONTEND_URL.split(',').map((u) => u.trim()),
       credentials: true,
-      maxAge: 86_400,
     })
   );
   app.use('/uploads', express.static(getUploadsDir()));

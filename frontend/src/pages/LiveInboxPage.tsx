@@ -3,7 +3,6 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Search, Send, CheckCheck, Check, Clock, AlertCircle, MessageSquare, FileText, Sparkles, RefreshCw } from 'lucide-react';
 import { apiRequest } from '@/lib/api';
 import { useAuth } from '@/contexts/AuthContext';
-import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import { useSocket } from '@/contexts/SocketContext';
 import { useToast } from '@/components/ui/Toast';
 import { Button } from '@/components/ui/Button';
@@ -45,16 +44,15 @@ export function LiveInboxPage() {
 
   const [filter, setFilter] = useState<'all' | 'unread' | 'assigned' | 'open' | 'resolved'>('all');
   const [search, setSearch] = useState('');
-  const debouncedSearch = useDebouncedValue(search, 250);
   const [selectedConvId, setSelectedConvId] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
   const [notes, setNotes] = useState('');
 
   const convsQuery = useQuery({
-    queryKey: ['conversations', activeOrg?.organization_id, filter, debouncedSearch],
+    queryKey: ['conversations', activeOrg?.organization_id, filter, search],
     queryFn: () =>
       apiRequest<{ conversations: Conversation[] }>(
-        `/conversations?filter=${filter}&search=${encodeURIComponent(debouncedSearch)}`
+        `/conversations?filter=${filter}&search=${encodeURIComponent(search)}`
       ),
     enabled: Boolean(activeOrg?.organization_id),
   });

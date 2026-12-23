@@ -45,11 +45,11 @@ export function WhatsAppConnectionPage() {
     enabled: Boolean(activeOrg?.organization_id),
     refetchInterval: (query) => {
       const state = liveStatus?.state ?? query.state.data?.liveStatus?.state;
-      if (state === 'connected') return 30_000;
+      if (state === 'connected') return 10000;
       if (state === 'authenticating' || state === 'waiting_for_qr' || state === 'reconnecting') {
         return 1500;
       }
-      return 6000;
+      return 4000;
     },
   });
 

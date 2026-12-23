@@ -453,7 +453,16 @@ export class WhatsAppWebProvider implements IMessagingProvider {
         ),
       ]);
 
-    const sendOnce = async (targetChatId: string) => {
+    const t0 = Date.now();
+    try {
+      const digits = payload.toPhone.replace(/\D/g, '');
+      // Skip blocking getNumberId() RPC which can stall Puppeteer's main thread on Linux containers
+      const chatId =
+        payload.chatId || (digits.length >= 14 ? `${digits}@lid` : `${digits}@c.us`);
+
+      console.log(`[WhatsAppWebProvider] sendMessage start chatId=${chatId} hasMedia=${Boolean(payload.mediaUrl)}`);
+
+      let sentMsg;
       if (payload.mediaUrl) {
         let media;
         const uploadsMatch = payload.mediaUrl.match(/\/uploads\/([a-zA-Z0-9._-]+)$/);
@@ -462,8 +471,8 @@ export class WhatsAppWebProvider implements IMessagingProvider {
         } else {
           media = await MessageMedia.fromUrl(payload.mediaUrl, { unsafeMime: true });
         }
-        return withTimeout(
-          client.sendMessage(targetChatId, media, {
+        sentMsg = await withTimeout(
+          client.sendMessage(chatId, media, {
             caption: payload.body,
             sendSeen: false,
             linkPreview: false,
@@ -471,47 +480,15 @@ export class WhatsAppWebProvider implements IMessagingProvider {
           30_000,
           'WhatsApp media send'
         );
-      }
-      return withTimeout(
-        client.sendMessage(targetChatId, payload.body, {
-          sendSeen: false,
-          linkPreview: false,
-        }),
-        30_000,
-        'WhatsApp send'
-      );
-    };
-
-    const t0 = Date.now();
-    try {
-      const digits = payload.toPhone.replace(/\D/g, '');
-      // Skip blocking getNumberId() RPC on the fast path (32ms–85ms)
-      let chatId =
-        payload.chatId || (digits.length >= 14 ? `${digits}@lid` : `${digits}@c.us`);
-
-      console.log(`[WhatsAppWebProvider] sendMessage start chatId=${chatId} hasMedia=${Boolean(payload.mediaUrl)}`);
-
-      let sentMsg;
-      try {
-        sentMsg = await sendOnce(chatId);
-      } catch (firstErr) {
-        const firstMsg = firstErr instanceof Error ? firstErr.message : String(firstErr);
-        // Only fall back to getNumberId() when WhatsApp explicitly rejects the WID/LID format
-        if (!payload.chatId && /no lid|invalid wid|not registered/i.test(firstMsg)) {
-          const resolved = await withTimeout(
-            client.getNumberId(digits).catch(() => null),
-            6_000,
-            'WhatsApp number lookup'
-          ).catch(() => null);
-          if (resolved?._serialized && resolved._serialized !== chatId) {
-            chatId = resolved._serialized;
-            sentMsg = await sendOnce(chatId);
-          } else {
-            throw firstErr;
-          }
-        } else {
-          throw firstErr;
-        }
+      } else {
+        sentMsg = await withTimeout(
+          client.sendMessage(chatId, payload.body, {
+            sendSeen: false,
+            linkPreview: false,
+          }),
+          30_000,
+          'WhatsApp send'
+        );
       }
       console.log(`[WhatsAppWebProvider] sendMessage ok chatId=${chatId} t=${Date.now() - t0}ms id=${sentMsg.id._serialized}`);
       return { externalId: sentMsg.id._serialized, status: 'sent' };
