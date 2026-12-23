@@ -52,6 +52,9 @@ contactsRouter.get('/', requirePermission('manage_contacts'), async (req: Authen
     const leadStatus = String(req.query.leadStatus ?? '').trim();
     const supabase = getSupabaseAdmin();
 
+    const rawLimit = Number(req.query.limit ?? 5000);
+    const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(rawLimit, 1), 5000) : 5000;
+
     let query = supabase
       .from('contacts')
       .select(`
@@ -63,7 +66,7 @@ contactsRouter.get('/', requirePermission('manage_contacts'), async (req: Authen
       `)
       .eq('organization_id', orgId)
       .order('created_at', { ascending: false })
-      .limit(1000);
+      .limit(limit);
 
     // Support Agents see their own assigned or created contacts; Admins/Managers see all
     if (req.roleName === 'Support Agent') {

@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '@/lib/api';
 import { useAuth } from '@/contexts/AuthContext';
+import { useDebouncedValue } from '@/hooks/useDebouncedValue';
 import { useToast } from '@/components/ui/Toast';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
@@ -72,7 +73,10 @@ export function ContactsPage() {
   const navigate = useNavigate();
 
   const [search, setSearch] = useState('');
+  const debouncedSearch = useDebouncedValue(search, 250);
   const [category, setCategory] = useState('All');
+  const [page, setPage] = useState(0);
+  const PAGE_SIZE = 50;
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [showCreate, setShowCreate] = useState(false);
   const [showBulkConsent, setShowBulkConsent] = useState(false);
@@ -89,10 +93,10 @@ export function ContactsPage() {
   });
 
   const contactsQuery = useQuery({
-    queryKey: ['contacts', activeOrg?.organization_id, search, category],
+    queryKey: ['contacts', activeOrg?.organization_id, debouncedSearch, category],
     queryFn: () =>
       apiRequest<{ contacts: Contact[] }>(
-        `/contacts?search=${encodeURIComponent(search)}&category=${encodeURIComponent(category)}`
+        `/contacts?search=${encodeURIComponent(debouncedSearch)}&category=${encodeURIComponent(category)}`
       ),
     enabled: Boolean(activeOrg?.organization_id),
   });
@@ -211,6 +215,9 @@ export function ContactsPage() {
   };
 
   const contacts = contactsQuery.data?.contacts ?? [];
+  const totalPages = Math.max(1, Math.ceil(contacts.length / PAGE_SIZE));
+  const currentPage = Math.min(page, totalPages - 1);
+  const visibleContacts = contacts.slice(currentPage * PAGE_SIZE, (currentPage + 1) * PAGE_SIZE);
 
   return (
     <div className="space-y-6">
@@ -298,7 +305,7 @@ export function ContactsPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-stone-100 dark:divide-stone-800">
-                {contacts.map((c) => {
+                {visibleContacts.map((c) => {
                   const consentObj = Array.isArray(c.contact_consents)
                     ? c.contact_consents[0]
                     : c.contact_consents;
@@ -341,6 +348,32 @@ export function ContactsPage() {
                 })}
               </tbody>
             </table>
+            {contacts.length > PAGE_SIZE && (
+              <div className="flex items-center justify-between border-t border-stone-200 px-5 py-3 text-xs text-stone-500 dark:border-stone-800">
+                <span>
+                  Showing {currentPage * PAGE_SIZE + 1}–{Math.min((currentPage + 1) * PAGE_SIZE, contacts.length)} of {contacts.length}
+                </span>
+                <div className="flex items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={currentPage === 0}
+                    onClick={() => setPage((p) => Math.max(0, p - 1))}
+                  >
+                    Previous
+                  </Button>
+                  <span>Page {currentPage + 1} / {totalPages}</span>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={currentPage + 1 >= totalPages}
+                    onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
+                  >
+                    Next
+                  </Button>
+                </div>
+              </div>
+            )}
           </div>
         )}
       </Card>

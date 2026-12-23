@@ -33,6 +33,7 @@ export function CampaignsPage() {
   const [name, setName] = useState('');
   const [purpose, setPurpose] = useState('');
   const [selectedContacts, setSelectedContacts] = useState<string[]>([]);
+  const [contactSearch, setContactSearch] = useState('');
   const [templateId, setTemplateId] = useState('');
   const [scheduledAt, setScheduledAt] = useState('');
   const [createdCampaign, setCreatedCampaign] = useState<{
@@ -44,6 +45,10 @@ export function CampaignsPage() {
     queryKey: ['campaigns', activeOrg?.organization_id],
     queryFn: () => apiRequest<{ campaigns: Campaign[] }>('/campaigns'),
     enabled: Boolean(activeOrg?.organization_id),
+    refetchInterval: (query) => {
+      const list = query.state.data?.campaigns ?? [];
+      return list.some((c) => c.status === 'running' || c.status === 'scheduled') ? 3000 : false;
+    },
   });
 
   const contactsQuery = useQuery({
@@ -141,10 +146,21 @@ export function CampaignsPage() {
 
             {step === 2 && (() => {
               const allContacts = contactsQuery.data?.contacts ?? [];
-              const allSelected = allContacts.length > 0 && selectedContacts.length === allContacts.length;
+              const q = contactSearch.trim().toLowerCase();
+              const filteredContacts = q
+                ? allContacts.filter(
+                    (c) =>
+                      c.customer_name.toLowerCase().includes(q) ||
+                      c.phone_number.includes(q)
+                  )
+                : allContacts;
+              const displayedContacts = filteredContacts.slice(0, 150);
+              const allSelected =
+                filteredContacts.length > 0 &&
+                filteredContacts.every((c) => selectedContacts.includes(c.id));
               return (
                 <div className="space-y-3">
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <p className="text-xs text-stone-500">
                       Select contacts (unconsented or opted-out contacts will be automatically excluded):
                     </p>
@@ -152,15 +168,26 @@ export function CampaignsPage() {
                       <input
                         type="checkbox"
                         checked={allSelected}
-                        onChange={(e) =>
-                          setSelectedContacts(e.target.checked ? allContacts.map((c) => c.id) : [])
-                        }
+                        onChange={(e) => {
+                          if (e.target.checked) {
+                            const merged = new Set([...selectedContacts, ...filteredContacts.map((c) => c.id)]);
+                            setSelectedContacts(Array.from(merged));
+                          } else {
+                            const removeSet = new Set(filteredContacts.map((c) => c.id));
+                            setSelectedContacts((prev) => prev.filter((id) => !removeSet.has(id)));
+                          }
+                        }}
                       />
-                      {allSelected ? 'Deselect All' : `Select All (${allContacts.length})`}
+                      {allSelected ? 'Deselect Shown' : `Select All (${filteredContacts.length})`}
                     </label>
                   </div>
+                  <Input
+                    value={contactSearch}
+                    onChange={(e) => setContactSearch(e.target.value)}
+                    placeholder="Filter contacts by name or phone..."
+                  />
                   <div className="max-h-48 overflow-y-auto space-y-1.5 rounded-xl border border-stone-200 p-3 dark:border-stone-800">
-                    {allContacts.map((c) => (
+                    {displayedContacts.map((c) => (
                       <label key={c.id} className="flex items-center gap-2 text-xs">
                         <input
                           type="checkbox"
@@ -175,6 +202,11 @@ export function CampaignsPage() {
                         <span className="text-stone-400 font-mono">{c.phone_number}</span>
                       </label>
                     ))}
+                    {filteredContacts.length > displayedContacts.length && (
+                      <p className="pt-1 text-[11px] text-stone-400">
+                        Showing first {displayedContacts.length} of {filteredContacts.length} matching contacts. Use search to narrow down or &quot;Select All&quot; to include all {filteredContacts.length}.
+                      </p>
+                    )}
                   </div>
                   <div className="flex items-center gap-2">
                     <Button variant="outline" onClick={() => setStep(1)}>Back</Button>
