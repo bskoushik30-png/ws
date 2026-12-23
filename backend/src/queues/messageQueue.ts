@@ -186,7 +186,8 @@ export function startScheduledWorker() {
     }, 5_000);
   }
 
-  if (scheduledWorker) return;
+  const isLocalRedis = env.REDIS_URL.includes('localhost') || env.REDIS_URL.includes('127.0.0.1');
+  if (scheduledWorker || (env.NODE_ENV === 'production' && isLocalRedis)) return;
   try {
     scheduledWorker = new Worker(
     SCHEDULED_QUEUE_NAME,

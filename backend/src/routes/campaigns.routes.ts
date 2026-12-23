@@ -150,31 +150,37 @@ export async function dispatchCampaignRecipients(
 
   let sentCount = 0;
   let failedCount = 0;
+  console.log(`[Campaign] Dispatching ${recipients?.length ?? 0} recipient(s) for campaign=${campaignId}`);
 
-  for (const r of recipients ?? []) {
-    try {
-      const idempotencyKey = crypto.createHash('sha256').update(`campaign:${campaignId}:contact:${r.contact_id}`).digest('hex');
-      const msg = await sendOutboundMessage({
-        organizationId: orgId,
-        contactId: r.contact_id,
-        body: r.rendered_body,
-        templateId,
-        mediaUrl: firstAttachment?.url,
-        mediaFilename: firstAttachment?.name,
-        messageType: firstAttachment?.type === 'image' ? 'image' : firstAttachment?.url ? 'document' : 'text',
-        userId,
-        idempotencyKey,
-      });
-      const ok = msg.status === 'sent';
-      if (ok) sentCount += 1;
-      else failedCount += 1;
-      await supabase.from('campaign_recipients').update({ status: ok ? 'sent' : 'failed', message_id: msg.id }).eq('id', r.id);
-    } catch {
-      failedCount += 1;
-      await supabase.from('campaign_recipients').update({ status: 'failed' }).eq('id', r.id);
+  try {
+    for (const r of recipients ?? []) {
+      try {
+        const idempotencyKey = crypto.createHash('sha256').update(`campaign:${campaignId}:contact:${r.contact_id}`).digest('hex');
+        const msg = await sendOutboundMessage({
+          organizationId: orgId,
+          contactId: r.contact_id,
+          body: r.rendered_body,
+          templateId,
+          mediaUrl: firstAttachment?.url,
+          mediaFilename: firstAttachment?.name,
+          messageType: firstAttachment?.type === 'image' ? 'image' : firstAttachment?.url ? 'document' : 'text',
+          userId,
+          idempotencyKey,
+        });
+        const ok = msg.status === 'sent';
+        if (ok) sentCount += 1;
+        else failedCount += 1;
+        await supabase.from('campaign_recipients').update({ status: ok ? 'sent' : 'failed', message_id: msg.id }).eq('id', r.id);
+      } catch (err) {
+        console.error(`[Campaign] Recipient ${r.contact_id} error:`, err instanceof Error ? err.message : err);
+        failedCount += 1;
+        await supabase.from('campaign_recipients').update({ status: 'failed' }).eq('id', r.id);
+      }
     }
+  } finally {
+    await supabase.from('campaigns').update({ status: 'completed', sent_count: sentCount, failed_count: failedCount }).eq('id', campaignId);
+    console.log(`[Campaign] Finished campaign=${campaignId}: sent=${sentCount} failed=${failedCount}`);
   }
-  await supabase.from('campaigns').update({ status: 'completed', sent_count: sentCount, failed_count: failedCount }).eq('id', campaignId);
 }
 
 campaignsRouter.post('/:id/approve', requirePermission('approve_campaigns'), async (req: AuthenticatedRequest, res, next) => {

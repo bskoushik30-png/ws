@@ -179,11 +179,6 @@ export class WhatsAppWebProvider implements IMessagingProvider {
           lastError: undefined,
         };
         this.events.onStatusChange(orgId, this.status);
-        setTimeout(() => {
-          if (this.client === client && this.status.state === 'connected') {
-            this.events.onReadySync?.(orgId);
-          }
-        }, 4000);
       });
 
       client.on('ready', () => {
@@ -203,11 +198,6 @@ export class WhatsAppWebProvider implements IMessagingProvider {
           lastError: undefined,
         };
         this.events.onStatusChange(orgId, this.status);
-        setTimeout(() => {
-          if (this.client === client && this.status.state === 'connected') {
-            this.events.onReadySync?.(orgId);
-          }
-        }, 4000);
       });
 
       client.on('auth_failure', (msg: string) => {
@@ -221,11 +211,6 @@ export class WhatsAppWebProvider implements IMessagingProvider {
           lastError: msg,
         };
         this.events.onStatusChange(orgId, this.status);
-        setTimeout(() => {
-          if (this.client === client && this.status.state === 'connected') {
-            this.events.onReadySync?.(orgId);
-          }
-        }, 4000);
       });
 
       client.on('disconnected', async (reason: string) => {
@@ -276,11 +261,6 @@ export class WhatsAppWebProvider implements IMessagingProvider {
               : reasonStr,
         };
         this.events.onStatusChange(orgId, this.status);
-        setTimeout(() => {
-          if (this.client === client && this.status.state === 'connected') {
-            this.events.onReadySync?.(orgId);
-          }
-        }, 4000);
       });
 
       client.on('message_create', async (msg) => {
@@ -462,11 +442,23 @@ export class WhatsAppWebProvider implements IMessagingProvider {
       return { externalId: '', status: 'failed', error: 'WhatsApp Web is not connected' };
     }
 
+    const withTimeout = <T>(promise: Promise<T>, ms: number, label: string): Promise<T> =>
+      Promise.race([
+        promise,
+        new Promise<T>((_, reject) =>
+          setTimeout(() => reject(new Error(`${label} timed out after ${ms / 1000}s`)), ms)
+        ),
+      ]);
+
     try {
       const digits = payload.toPhone.replace(/\D/g, '');
       let chatId = payload.chatId;
       if (!chatId) {
-        const numberId = await client.getNumberId(digits).catch(() => null);
+        const numberId = await withTimeout(
+          client.getNumberId(digits).catch(() => null),
+          8_000,
+          'WhatsApp number lookup'
+        ).catch(() => null);
         chatId = numberId?._serialized ?? (digits.length >= 14 ? `${digits}@lid` : `${digits}@c.us`);
       }
 
@@ -479,14 +471,22 @@ export class WhatsAppWebProvider implements IMessagingProvider {
         } else {
           media = await MessageMedia.fromUrl(payload.mediaUrl, { unsafeMime: true });
         }
-        sentMsg = await client.sendMessage(chatId, media, {
-          caption: payload.body,
-          sendSeen: false,
-        });
+        sentMsg = await withTimeout(
+          client.sendMessage(chatId, media, {
+            caption: payload.body,
+            sendSeen: false,
+          }),
+          25_000,
+          'WhatsApp media send'
+        );
       } else {
-        sentMsg = await client.sendMessage(chatId, payload.body, {
-          sendSeen: false,
-        });
+        sentMsg = await withTimeout(
+          client.sendMessage(chatId, payload.body, {
+            sendSeen: false,
+          }),
+          25_000,
+          'WhatsApp send'
+        );
       }
       return { externalId: sentMsg.id._serialized, status: 'sent' };
     } catch (err) {
