@@ -1,3 +1,6 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import crypto from 'node:crypto';
 import { env } from '../config/env.js';
 import { getSupabaseAdmin, isSupabaseConfigured } from '../config/supabase.js';
 import { emitToOrganization } from '../sockets/socketServer.js';
@@ -15,15 +18,46 @@ import { WhatsAppWebProvider } from './whatsappWeb.provider.js';
 
 const providers = new Map<string, IMessagingProvider>();
 
-function makeKey(orgId: string, userId = 'default'): string {
-  return `${orgId}:${userId}`;
+// Single shared Chromium session per organization (keeps Railway RAM & 500 MB volume well under limits)
+const SHARED_SESSION_KEY = 'shared';
+
+function makeKey(orgId: string, _userId?: string): string {
+  return orgId;
+}
+
+function getSharedSessionDirName(orgId: string): string {
+  const hash = crypto
+    .createHash('sha256')
+    .update(`${orgId}:${SHARED_SESSION_KEY}`)
+    .digest('hex')
+    .slice(0, 12);
+  return `session-wa_${hash}`;
+}
+
+async function cleanupExtraSessionDirs(keepDirNames: Set<string>): Promise<void> {
+  if (env.WHATSAPP_PROVIDER !== 'whatsapp_web') return;
+  const authDir = path.resolve(env.WWEBJS_SESSION_DIR);
+  try {
+    const entries = await fs.readdir(authDir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      if (entry.name.startsWith('session-') && !keepDirNames.has(entry.name)) {
+        console.log(`[ProviderManager] Removing old extra session dir to free disk: ${entry.name}`);
+        await fs
+          .rm(path.join(authDir, entry.name), { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+          .catch(() => {});
+      }
+    }
+  } catch {
+    // Directory may not exist yet
+  }
 }
 
 function makeProviderEvents(userId = 'default'): ProviderEvents {
   return {
   onStatusChange: async (orgId, status) => {
     emitToOrganization(orgId, 'whatsapp:status', { ...status, userId });
-    if (!isSupabaseConfigured() || userId === 'default') return;
+    if (!isSupabaseConfigured() || userId === 'default' || userId === SHARED_SESSION_KEY) return;
     const supabase = getSupabaseAdmin();
     await supabase.from('whatsapp_connections').upsert(
       {
@@ -311,7 +345,7 @@ export async function syncWhatsAppHistory(
 }
 
 export async function getOrCreateProvider(orgId: string, userId = 'default'): Promise<IMessagingProvider> {
-  const key = makeKey(orgId, userId);
+  const key = makeKey(orgId);
   const existing = providers.get(key);
   if (existing) return existing;
 
@@ -328,9 +362,9 @@ export async function getOrCreateProvider(orgId: string, userId = 'default'): Pr
     }
   }
 
-  const events = makeProviderEvents(userId);
+  const events = makeProviderEvents(userId === 'default' ? SHARED_SESSION_KEY : userId);
   const provider = useRealWeb
-    ? new WhatsAppWebProvider(orgId, events, userId)
+    ? new WhatsAppWebProvider(orgId, events, SHARED_SESSION_KEY)
     : new SimulatedMessagingProvider(orgId, events);
 
   providers.set(key, provider);
@@ -338,23 +372,11 @@ export async function getOrCreateProvider(orgId: string, userId = 'default'): Pr
 }
 
 export async function getProviderForSending(orgId: string, userId?: string): Promise<IMessagingProvider> {
-  if (userId) {
-    const userProvider = providers.get(makeKey(orgId, userId));
-    if (userProvider && userProvider.getStatus().state === 'connected') {
-      return userProvider;
-    }
-  }
-  // Fallback to any connected session in the organization
-  for (const [key, prov] of providers.entries()) {
-    if (key.startsWith(`${orgId}:`) && prov.getStatus().state === 'connected') {
-      return prov;
-    }
-  }
-  return getOrCreateProvider(orgId, userId || 'default');
+  return getOrCreateProvider(orgId, userId || SHARED_SESSION_KEY);
 }
 
 export async function switchProviderMode(orgId: string, userId = 'default'): Promise<IMessagingProvider> {
-  const key = makeKey(orgId, userId);
+  const key = makeKey(orgId);
   const old = providers.get(key);
   if (old) {
     await old.logout(orgId).catch(() => {});
@@ -363,22 +385,11 @@ export async function switchProviderMode(orgId: string, userId = 'default'): Pro
   return getOrCreateProvider(orgId, userId);
 }
 
-export function getProviderStatusSync(orgId: string, userId?: string): ProviderStatus {
-  if (userId) {
-    const existing = providers.get(makeKey(orgId, userId));
-    return existing
-      ? existing.getStatus()
-      : { state: 'disconnected', providerType: env.WHATSAPP_PROVIDER };
-  }
-  for (const [key, prov] of providers.entries()) {
-    if (key.startsWith(`${orgId}:`) && prov.getStatus().state === 'connected') {
-      return prov.getStatus();
-    }
-  }
-  return {
-    state: 'disconnected',
-    providerType: env.WHATSAPP_PROVIDER,
-  };
+export function getProviderStatusSync(orgId: string, _userId?: string): ProviderStatus {
+  const existing = providers.get(makeKey(orgId));
+  return existing
+    ? existing.getStatus()
+    : { state: 'disconnected', providerType: env.WHATSAPP_PROVIDER };
 }
 
 export async function destroyAllProviders(): Promise<void> {
@@ -390,8 +401,7 @@ export async function destroyAllProviders(): Promise<void> {
 }
 
 /**
- * Automatically restores previously connected WhatsApp Web sessions on backend startup
- * so sessions survive server restarts without re-scanning the QR code.
+ * Cleans up old extra Chromium session folders and restores at most 1 shared session per org.
  */
 export async function restoreSavedSessions(): Promise<void> {
   if (!isSupabaseConfigured() || env.WHATSAPP_PROVIDER !== 'whatsapp_web') return;
@@ -399,21 +409,30 @@ export async function restoreSavedSessions(): Promise<void> {
     const supabase = getSupabaseAdmin();
     const { data: conns } = await supabase
       .from('whatsapp_connections')
-      .select('organization_id, user_id')
+      .select('organization_id, user_id, status, updated_at')
       .eq('provider_type', 'whatsapp_web')
       .not('user_id', 'is', null)
-      .in('status', ['connected', 'reconnecting']);
+      .order('updated_at', { ascending: false });
 
-    const seenKeys = new Set<string>();
+    const keepDirs = new Set<string>();
+    const orgIds = new Set<string>();
     for (const c of conns ?? []) {
-      const uid = c.user_id || 'default';
-      const key = makeKey(c.organization_id, uid);
-      if (seenKeys.has(key)) continue;
-      seenKeys.add(key);
+      orgIds.add(c.organization_id);
+      keepDirs.add(getSharedSessionDirName(c.organization_id));
+    }
 
-      const provider = await getOrCreateProvider(c.organization_id, uid);
+    // Free disk space immediately by removing old per-employee Chromium session dirs
+    await cleanupExtraSessionDirs(keepDirs);
+
+    const restoredOrgs = new Set<string>();
+    for (const c of conns ?? []) {
+      if (restoredOrgs.has(c.organization_id)) continue;
+      if (c.status !== 'connected' && c.status !== 'reconnecting') continue;
+      restoredOrgs.add(c.organization_id);
+
+      const provider = await getOrCreateProvider(c.organization_id, c.user_id);
       if (provider.type === 'whatsapp_web') {
-        console.log(`[ProviderManager] Auto-restoring WhatsApp session for org ${c.organization_id} user ${uid}`);
+        console.log(`[ProviderManager] Auto-restoring single shared WhatsApp session for org ${c.organization_id}`);
         await provider.connect(c.organization_id).catch((err) => {
           console.warn(`[ProviderManager] Failed to auto-restore org ${c.organization_id}:`, err);
         });

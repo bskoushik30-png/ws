@@ -80,7 +80,8 @@ whatsappRouter.get('/status', requirePermission('reply_customers'), async (req: 
         .from('whatsapp_connections')
         .select('*')
         .eq('organization_id', orgId)
-        .eq('user_id', userId)
+        .order('updated_at', { ascending: false })
+        .limit(1)
         .maybeSingle(),
       supabase
         .from('organization_settings')

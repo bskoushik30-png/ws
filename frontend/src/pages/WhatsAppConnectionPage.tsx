@@ -62,7 +62,6 @@ export function WhatsAppConnectionPage() {
   useEffect(() => {
     if (!socket) return;
     const onStatus = (next: LiveStatus) => {
-      if (next.userId && user?.id && next.userId !== user.id) return;
       setLiveStatus(next);
     };
     socket.on('whatsapp:status', onStatus);
