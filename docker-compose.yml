@@ -14,9 +14,11 @@ services:
     env_file:
       - ./backend/.env
     environment:
+      - PORT=4500
       - REDIS_URL=redis://redis:6379
+      - WWEBJS_SESSION_DIR=/app/.wwebjs_auth
     ports:
-      - "4000:4000"
+      - "4500:4500"
     depends_on:
       - redis
     volumes:
