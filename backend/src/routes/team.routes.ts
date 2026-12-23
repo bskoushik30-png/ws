@@ -241,6 +241,7 @@ notificationsRouter.get('/', async (req: AuthenticatedRequest, res, next) => {
       .from('notifications')
       .select('*')
       .eq('organization_id', req.organizationId)
+      .or(`user_id.eq.${req.user!.id},user_id.is.null`)
       .order('created_at', { ascending: false })
       .limit(20);
     res.json({ notifications: data ?? [] });

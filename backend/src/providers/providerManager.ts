@@ -103,7 +103,7 @@ function makeProviderEvents(userId = 'default'): ProviderEvents {
 
     let { data: contact } = await supabase
       .from('contacts')
-      .select('id, customer_name')
+      .select('id, customer_name, assigned_to')
       .eq('organization_id', orgId)
       .eq('phone_number', normalizedPhone)
       .maybeSingle();
@@ -118,7 +118,7 @@ function makeProviderEvents(userId = 'default'): ProviderEvents {
           category: 'New customers',
           source: 'whatsapp_inbound',
         })
-        .select('id, customer_name')
+        .select('id, customer_name, assigned_to')
         .single();
       contact = created;
     } else if (msg.senderName && contact.customer_name.startsWith('+')) {
@@ -132,10 +132,12 @@ function makeProviderEvents(userId = 'default'): ProviderEvents {
 
     let { data: conv } = await supabase
       .from('conversations')
-      .select('id, unread_count')
+      .select('id, unread_count, assigned_to')
       .eq('organization_id', orgId)
       .eq('contact_id', contact.id)
       .maybeSingle();
+
+    const assignedTo = conv?.assigned_to ?? contact.assigned_to ?? null;
 
     if (!conv) {
       const { data: createdConv } = await supabase
@@ -143,18 +145,20 @@ function makeProviderEvents(userId = 'default'): ProviderEvents {
         .insert({
           organization_id: orgId,
           contact_id: contact.id,
+          assigned_to: assignedTo,
           status: 'open',
           unread_count: direction === 'inbound' ? 1 : 0,
           last_message_at: msg.timestamp,
           last_message_preview: msg.body.slice(0, 140),
         })
-        .select('id, unread_count')
+        .select('id, unread_count, assigned_to')
         .single();
       conv = createdConv;
     } else {
       await supabase
         .from('conversations')
         .update({
+          assigned_to: assignedTo,
           unread_count: direction === 'inbound' ? (conv.unread_count ?? 0) + 1 : conv.unread_count ?? 0,
           status: 'open',
           last_message_at: msg.timestamp,
@@ -187,6 +191,23 @@ function makeProviderEvents(userId = 'default'): ProviderEvents {
     });
 
     if (direction === 'inbound' && savedMsg?.id) {
+      // Notify the assigned employee (or admins if unassigned) to follow up
+      const { data: notif } = await supabase
+        .from('notifications')
+        .insert({
+          organization_id: orgId,
+          user_id: assignedTo,
+          title: `New reply from ${contact.customer_name}`,
+          body: msg.body.slice(0, 140),
+          severity: 'info',
+          action_url: '/inbox',
+        })
+        .select()
+        .single();
+      if (notif) {
+        emitToOrganization(orgId, 'notification:new', notif);
+      }
+
       void handleInboundAutomation({
         organizationId: orgId,
         contactId: contact.id,
