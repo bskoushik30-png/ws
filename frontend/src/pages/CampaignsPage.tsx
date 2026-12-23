@@ -1,6 +1,7 @@
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Megaphone, Plus, CheckCircle2, PauseCircle, XCircle, Download } from 'lucide-react';
+import { Megaphone, Plus, CheckCircle2, PauseCircle, XCircle, Download, AlertTriangle } from 'lucide-react';
 import { apiRequest } from '@/lib/api';
 import { useAuth } from '@/contexts/AuthContext';
 import { useToast } from '@/components/ui/Toast';
@@ -46,6 +47,16 @@ export function CampaignsPage() {
     enabled: Boolean(activeOrg?.organization_id),
   });
 
+  const waStatusQuery = useQuery({
+    queryKey: ['whatsapp-status-campaign', activeOrg?.organization_id],
+    queryFn: () => apiRequest<{ liveStatus: { state: string } }>('/whatsapp/status'),
+    enabled: Boolean(activeOrg?.organization_id),
+    refetchInterval: 10000,
+  });
+  const waState = waStatusQuery.data?.liveStatus?.state;
+  const isWaConnected = waState === 'connected';
+  const waStatusLoaded = waStatusQuery.isSuccess;
+
   const contactsQuery = useQuery({
     queryKey: ['contacts-campaign', activeOrg?.organization_id],
     queryFn: () => apiRequest<{ contacts: Array<{ id: string; customer_name: string; phone_number: string }> }>('/contacts'),
@@ -85,7 +96,15 @@ export function CampaignsPage() {
   const approveMutation = useMutation({
     mutationFn: (id: string) => apiRequest(`/campaigns/${id}/approve`, { method: 'POST' }),
     onSuccess: () => {
-      toast({ title: 'Campaign approved and dispatched', type: 'success' });
+      if (waStatusLoaded && !isWaConnected) {
+        toast({
+          title: 'Campaign approved — WhatsApp is disconnected',
+          description: 'Link your WhatsApp account so messages can be delivered.',
+          type: 'info',
+        });
+      } else {
+        toast({ title: 'Campaign approved and dispatched', type: 'success' });
+      }
       setWizardOpen(false);
       setStep(1);
       setCreatedCampaign(null);
@@ -120,7 +139,21 @@ export function CampaignsPage() {
             Consent-guarded campaigns with personalized previews & mandatory administrator approval
           </p>
         </div>
-        <Button size="sm" onClick={() => { setWizardOpen((o) => !o); setStep(1); }}>
+        <Button
+          size="sm"
+          onClick={() => {
+            const nextOpen = !wizardOpen;
+            setWizardOpen(nextOpen);
+            setStep(1);
+            if (nextOpen && waStatusLoaded && !isWaConnected) {
+              toast({
+                title: 'WhatsApp is not connected',
+                description: 'Please link your WhatsApp account before sending. Scheduled campaigns will wait until connected.',
+                type: 'error',
+              });
+            }
+          }}
+        >
           <Plus className="h-4 w-4" /> New Campaign
         </Button>
       </div>
@@ -131,6 +164,22 @@ export function CampaignsPage() {
             <CardTitle>7-Step Campaign Wizard — Step {step} of 7</CardTitle>
           </CardHeader>
           <CardContent className="space-y-4">
+            {waStatusLoaded && !isWaConnected && (
+              <div className="flex flex-col gap-3 rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-amber-950 sm:flex-row sm:items-center sm:justify-between dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+                <div className="flex items-start gap-2.5 text-xs">
+                  <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-amber-700 dark:text-amber-400" />
+                  <div>
+                    <p className="font-semibold">WhatsApp is currently disconnected ({waState?.replace('_', ' ') || 'disconnected'})</p>
+                    <p className="mt-0.5 opacity-90">
+                      Link your WhatsApp account before launching immediately. Scheduled campaigns will stay queued and auto-send once connected.
+                    </p>
+                  </div>
+                </div>
+                <Link to="/whatsapp" className="shrink-0">
+                  <Button size="sm" variant="outline">Connect WhatsApp</Button>
+                </Link>
+              </div>
+            )}
             {step === 1 && (
               <div className="space-y-3">
                 <Input placeholder="Campaign Name (e.g. Teak Arrival Notice)" value={name} onChange={(e) => setName(e.target.value)} />
