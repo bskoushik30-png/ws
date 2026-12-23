@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { FileText, Plus, Star, Copy, Trash2, Search, Upload } from 'lucide-react';
+import { FileText, Plus, Star, Copy, Trash2, Search, Upload, ExternalLink, Phone, MessageSquare } from 'lucide-react';
 import { apiRequest } from '@/lib/api';
 import { useAuth } from '@/contexts/AuthContext';
 import { useToast } from '@/components/ui/Toast';
@@ -9,6 +9,12 @@ import { Input } from '@/components/ui/Input';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/Card';
 import { Badge } from '@/components/ui/Badge';
 import { EmptyState } from '@/components/common/EmptyState';
+
+interface TemplateButton {
+  type: 'url' | 'phone' | 'quick_reply';
+  label: string;
+  value: string;
+}
 
 interface Template {
   id: string;
@@ -54,9 +60,23 @@ export function TemplatesPage() {
   const [category, setCategory] = useState('Welcome messages');
   const [imageUrl, setImageUrl] = useState('');
   const [uploading, setUploading] = useState(false);
+  const [buttons, setButtons] = useState<TemplateButton[]>([]);
   const [body, setBody] = useState(
     'Hello {{customer_name}},\n\nThank you for choosing {{business_name}}. Please let us know how we can assist you today.'
   );
+
+  const formatButtonsForWhatsApp = (btns: TemplateButton[]) => {
+    const valid = btns.filter((b) => b.label.trim() && (b.type === 'quick_reply' || b.value.trim()));
+    if (valid.length === 0) return '';
+    const lines: string[] = [''];
+    let replyIdx = 1;
+    for (const b of valid) {
+      if (b.type === 'url') lines.push(`🌐 ${b.label.trim()}: ${b.value.trim()}`);
+      else if (b.type === 'phone') lines.push(`📞 ${b.label.trim()}: ${b.value.trim()}`);
+      else lines.push(`↩️ Reply *${replyIdx++}* for ${b.label.trim()}`);
+    }
+    return '\n' + lines.join('\n');
+  };
 
   const templatesQuery = useQuery({
     queryKey: ['templates', activeOrg?.organization_id, search],
@@ -71,7 +91,7 @@ export function TemplatesPage() {
         body: JSON.stringify({
           name,
           category,
-          body,
+          body: `${body.trim()}${formatButtonsForWhatsApp(buttons)}`,
           attachments: imageUrl.trim()
             ? [{ type: 'image', name: 'Campaign Image', url: imageUrl.trim() }]
             : [],
@@ -81,6 +101,7 @@ export function TemplatesPage() {
       toast({ title: 'Template saved', type: 'success' });
       setName('');
       setImageUrl('');
+      setButtons([]);
       qc.invalidateQueries({ queryKey: ['templates'] });
     },
     onError: (err: Error) => toast({ title: 'Failed', description: err.message, type: 'error' }),
@@ -207,6 +228,93 @@ export function TemplatesPage() {
               </label>
             </div>
 
+            {/* Action & Quick Reply Buttons (up to 3) */}
+            <div className="space-y-2 rounded-xl border border-stone-200 p-3 dark:border-stone-800">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <p className="text-xs font-medium text-stone-700 dark:text-stone-200">
+                    Buttons (Call to Action / Quick Reply)
+                  </p>
+                  <p className="text-[11px] text-stone-500">
+                    Added as tappable links/replies for WhatsApp Web compatibility (max 3).
+                  </p>
+                </div>
+                {buttons.length < 3 && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() =>
+                      setButtons((prev) => [
+                        ...prev,
+                        { type: 'url', label: 'Visit Website', value: 'https://hindustansawmills.com' },
+                      ])
+                    }
+                  >
+                    <Plus className="h-3.5 w-3.5" /> Add Button
+                  </Button>
+                )}
+              </div>
+
+              {buttons.map((btn, idx) => (
+                <div key={idx} className="grid grid-cols-1 gap-2 sm:grid-cols-12 items-center">
+                  <select
+                    value={btn.type}
+                    onChange={(e) => {
+                      const nextType = e.target.value as TemplateButton['type'];
+                      setButtons((prev) =>
+                        prev.map((item, i) =>
+                          i === idx
+                            ? {
+                                type: nextType,
+                                label:
+                                  nextType === 'url'
+                                    ? 'Visit Website'
+                                    : nextType === 'phone'
+                                    ? 'Call Now'
+                                    : 'Interested',
+                                value: nextType === 'phone' ? '+917996222902' : nextType === 'url' ? 'https://' : '',
+                              }
+                            : item
+                        )
+                      );
+                    }}
+                    className="sm:col-span-4 h-9 rounded-lg border border-stone-200 bg-white px-2 text-xs dark:border-stone-700 dark:bg-stone-900"
+                  >
+                    <option value="url">Visit Website</option>
+                    <option value="phone">Call Phone</option>
+                    <option value="quick_reply">Quick Reply</option>
+                  </select>
+                  <Input
+                    placeholder="Button text"
+                    value={btn.label}
+                    onChange={(e) =>
+                      setButtons((prev) => prev.map((item, i) => (i === idx ? { ...item, label: e.target.value } : item)))
+                    }
+                    className={btn.type === 'quick_reply' ? 'sm:col-span-7' : 'sm:col-span-3'}
+                  />
+                  {btn.type !== 'quick_reply' && (
+                    <Input
+                      placeholder={btn.type === 'url' ? 'https://...' : '+917996222902'}
+                      value={btn.value}
+                      onChange={(e) =>
+                        setButtons((prev) => prev.map((item, i) => (i === idx ? { ...item, value: e.target.value } : item)))
+                      }
+                      className="sm:col-span-4"
+                    />
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setButtons((prev) => prev.filter((_, i) => i !== idx))}
+                    className="sm:col-span-1 flex justify-center text-red-500 hover:text-red-700"
+                    title="Remove button"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </div>
+              ))}
+            </div>
+
             <Button onClick={() => createMutation.mutate()} disabled={!name.trim() || createMutation.isPending}>
               <Plus className="h-4 w-4" /> Save Template
             </Button>
@@ -218,16 +326,35 @@ export function TemplatesPage() {
             <CardTitle>Live WhatsApp Preview</CardTitle>
           </CardHeader>
           <CardContent>
-            <div className="max-w-sm rounded-2xl rounded-tl-sm bg-white p-3 text-sm text-stone-900 shadow-sm whitespace-pre-wrap dark:bg-emerald-950 dark:text-stone-100">
-              {imageUrl && (
-                <img
-                  src={imageUrl}
-                  alt="Template attachment"
-                  className="mb-2 max-h-48 w-full rounded-xl object-cover"
-                />
+            <div className="max-w-sm overflow-hidden rounded-2xl rounded-tl-sm bg-white shadow-sm dark:bg-emerald-950">
+              <div className="p-3 text-sm text-stone-900 whitespace-pre-wrap dark:text-stone-100">
+                {imageUrl && (
+                  <img
+                    src={imageUrl}
+                    alt="Template attachment"
+                    className="mb-2 max-h-48 w-full rounded-xl object-cover"
+                  />
+                )}
+                {previewText}
+                <p className="mt-2 text-right text-[10px] text-stone-400">11:30 AM ✓✓</p>
+              </div>
+              {buttons.filter((b) => b.label.trim()).length > 0 && (
+                <div className="divide-y divide-stone-100 border-t border-stone-100 dark:divide-emerald-900 dark:border-emerald-900">
+                  {buttons
+                    .filter((b) => b.label.trim())
+                    .map((b, i) => (
+                      <div
+                        key={i}
+                        className="flex items-center justify-center gap-1.5 py-2 text-xs font-medium text-sky-600 dark:text-sky-400"
+                      >
+                        {b.type === 'url' && <ExternalLink className="h-3.5 w-3.5" />}
+                        {b.type === 'phone' && <Phone className="h-3.5 w-3.5" />}
+                        {b.type === 'quick_reply' && <MessageSquare className="h-3.5 w-3.5" />}
+                        {b.label}
+                      </div>
+                    ))}
+                </div>
               )}
-              {previewText}
-              <p className="mt-2 text-right text-[10px] text-stone-400">11:30 AM ✓✓</p>
             </div>
           </CardContent>
         </Card>
