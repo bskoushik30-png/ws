@@ -25,6 +25,8 @@ export class WhatsAppWebProvider implements IMessagingProvider {
   private wasConnected = false;
   private hasRetriedFresh = false;
   private isAutoRecovering = false;
+  private consecutiveTimeouts = 0;
+  private sendChain: Promise<unknown> = Promise.resolve();
   private status: ProviderStatus = {
     state: 'disconnected',
     providerType: 'whatsapp_web',
@@ -202,6 +204,7 @@ export class WhatsAppWebProvider implements IMessagingProvider {
         this.wasConnected = true;
         this.hasRetriedFresh = false;
         this.isAutoRecovering = false;
+        this.consecutiveTimeouts = 0;
         console.log(`[WhatsAppWebProvider] Ready org=${orgId} user=${this.userId}: +${info?.wid?.user}`);
         this.status = {
           state: 'connected',
@@ -451,19 +454,66 @@ export class WhatsAppWebProvider implements IMessagingProvider {
     return results;
   }
 
+  private withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+    return Promise.race([
+      promise,
+      new Promise<T>((_, reject) =>
+        setTimeout(() => reject(new Error(`${label} timed out after ${ms / 1000}s`)), ms)
+      ),
+    ]);
+  }
+
+  private async waitForReady(maxWaitMs = 45_000): Promise<boolean> {
+    const start = Date.now();
+    while (Date.now() - start < maxWaitMs) {
+      if (this.status.state === 'connected' && this.client) return true;
+      if (this.status.state === 'waiting_for_qr' || this.status.state === 'authentication_failed') {
+        return false;
+      }
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+    return this.status.state === 'connected' && Boolean(this.client);
+  }
+
+  private async ensureBrowserResponsive(): Promise<boolean> {
+    if (!this.client || this.status.state !== 'connected') return false;
+    const state = await this.withTimeout(
+      this.client.getState().catch(() => 'UNKNOWN'),
+      4_000,
+      'getState'
+    ).catch(() => 'TIMEOUT');
+    if (state === 'TIMEOUT') {
+      console.warn(`[WhatsAppWebProvider] Health check TIMEOUT for org=${this.orgId}; auto-restarting Chromium...`);
+      this.consecutiveTimeouts = 0;
+      await this.reconnect(this.orgId);
+      return this.waitForReady(45_000);
+    }
+    return true;
+  }
+
   async sendMessage(payload: SendMessagePayload): Promise<SendMessageResult> {
+    // Serialize all sends so concurrent campaigns/automations never freeze Chromium
+    const run = () => this.sendMessageInternal(payload, false);
+    const resultPromise = this.sendChain.then(run, run);
+    this.sendChain = resultPromise.catch(() => {});
+    return resultPromise;
+  }
+
+  private async sendMessageInternal(
+    payload: SendMessagePayload,
+    isRetryAfterHeal: boolean
+  ): Promise<SendMessageResult> {
+    if (!isRetryAfterHeal) {
+      const healthy = await this.ensureBrowserResponsive();
+      if (!healthy) {
+        return { externalId: '', status: 'failed', error: 'WhatsApp Web is not connected' };
+      }
+    }
+
     const client = this.client;
     if (!client || this.status.state !== 'connected') {
       return { externalId: '', status: 'failed', error: 'WhatsApp Web is not connected' };
     }
-
-    const withTimeout = <T>(promise: Promise<T>, ms: number, label: string): Promise<T> =>
-      Promise.race([
-        promise,
-        new Promise<T>((_, reject) =>
-          setTimeout(() => reject(new Error(`${label} timed out after ${ms / 1000}s`)), ms)
-        ),
-      ]);
 
     const t0 = Date.now();
     try {
@@ -472,10 +522,25 @@ export class WhatsAppWebProvider implements IMessagingProvider {
       const chatId =
         payload.chatId || (digits.length >= 14 ? `${digits}@lid` : `${digits}@c.us`);
 
-      console.log(`[WhatsAppWebProvider] sendMessage start chatId=${chatId} hasMedia=${Boolean(payload.mediaUrl)}`);
+      console.log(`[WhatsAppWebProvider] sendMessage start chatId=${chatId} hasMedia=${Boolean(payload.mediaUrl || payload.mediaBase64)} retry=${isRetryAfterHeal}`);
 
       let sentMsg;
-      if (payload.mediaUrl) {
+      if (payload.mediaBase64) {
+        const media = new MessageMedia(
+          payload.mediaMimeType || 'application/pdf',
+          payload.mediaBase64,
+          payload.mediaFilename || 'invoice.pdf'
+        );
+        sentMsg = await this.withTimeout(
+          client.sendMessage(chatId, media, {
+            caption: payload.body,
+            sendSeen: false,
+            linkPreview: false,
+          }),
+          30_000,
+          'WhatsApp media send'
+        );
+      } else if (payload.mediaUrl) {
         let media;
         const uploadsMatch = payload.mediaUrl.match(/\/uploads\/([a-zA-Z0-9._-]+)$/);
         if (uploadsMatch) {
@@ -483,7 +548,7 @@ export class WhatsAppWebProvider implements IMessagingProvider {
         } else {
           media = await MessageMedia.fromUrl(payload.mediaUrl, { unsafeMime: true });
         }
-        sentMsg = await withTimeout(
+        sentMsg = await this.withTimeout(
           client.sendMessage(chatId, media, {
             caption: payload.body,
             sendSeen: false,
@@ -493,7 +558,7 @@ export class WhatsAppWebProvider implements IMessagingProvider {
           'WhatsApp media send'
         );
       } else {
-        sentMsg = await withTimeout(
+        sentMsg = await this.withTimeout(
           client.sendMessage(chatId, payload.body, {
             sendSeen: false,
             linkPreview: false,
@@ -502,15 +567,29 @@ export class WhatsAppWebProvider implements IMessagingProvider {
           'WhatsApp send'
         );
       }
+      this.consecutiveTimeouts = 0;
       console.log(`[WhatsAppWebProvider] sendMessage ok chatId=${chatId} t=${Date.now() - t0}ms id=${sentMsg.id._serialized}`);
       return { externalId: sentMsg.id._serialized, status: 'sent' };
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to send message';
-      const sockState = await withTimeout(client.getState().catch(() => 'UNKNOWN'), 3_000, 'getState').catch(() => 'TIMEOUT');
+      const sockState = await this.withTimeout(client.getState().catch(() => 'UNKNOWN'), 3_000, 'getState').catch(() => 'TIMEOUT');
       console.error(`[WhatsAppWebProvider] sendMessage failed t=${Date.now() - t0}ms state=${sockState} err=${msg}`);
-      if (sockState === 'TIMEOUT') {
-        console.warn(`[WhatsAppWebProvider] Chromium appears frozen for user=${this.userId}; consider growing volume or restarting session`);
+
+      const isTimeout = sockState === 'TIMEOUT' || msg.includes('timed out');
+      if (isTimeout) {
+        this.consecutiveTimeouts += 1;
+        // Auto-heal frozen Chromium once and retry this message cleanly
+        if (!isRetryAfterHeal && (sockState === 'TIMEOUT' || this.consecutiveTimeouts >= 2)) {
+          console.warn(`[WhatsAppWebProvider] Auto-healing frozen Chromium for org=${this.orgId} (timeouts=${this.consecutiveTimeouts})...`);
+          this.consecutiveTimeouts = 0;
+          await this.reconnect(this.orgId);
+          const backOnline = await this.waitForReady(45_000);
+          if (backOnline) {
+            return this.sendMessageInternal(payload, true);
+          }
+        }
       }
+
       return {
         externalId: '',
         status: 'failed',

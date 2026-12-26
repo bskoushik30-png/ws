@@ -9,6 +9,7 @@ import { AppError } from '../middleware/errorHandler.js';
 import { checkContactMessagingEligibility } from '../services/consent.service.js';
 import { renderTemplateBody } from '../services/template.service.js';
 import { sendOutboundMessage } from '../services/messaging.service.js';
+import { getProviderStatusSync } from '../providers/providerManager.js';
 import { recordAuditLog } from '../services/audit.service.js';
 
 export const campaignsRouter = Router();
@@ -150,10 +151,24 @@ export async function dispatchCampaignRecipients(
 
   let sentCount = 0;
   let failedCount = 0;
+  let consecutiveFailures = 0;
+  let pausedEarly = false;
   console.log(`[Campaign] Dispatching ${recipients?.length ?? 0} recipient(s) for campaign=${campaignId}`);
 
   try {
     for (const r of recipients ?? []) {
+      // Honor Pause / Cancel controls mid-campaign
+      const { data: liveCamp } = await supabase
+        .from('campaigns')
+        .select('status')
+        .eq('id', campaignId)
+        .maybeSingle();
+      if (liveCamp?.status === 'paused' || liveCamp?.status === 'cancelled') {
+        pausedEarly = true;
+        console.log(`[Campaign] Stopping campaign=${campaignId} early (status=${liveCamp.status})`);
+        break;
+      }
+
       try {
         const idempotencyKey = crypto.createHash('sha256').update(`campaign:${campaignId}:contact:${r.contact_id}`).digest('hex');
         const msg = await sendOutboundMessage({
@@ -168,18 +183,44 @@ export async function dispatchCampaignRecipients(
           idempotencyKey,
         });
         const ok = msg.status === 'sent';
-        if (ok) sentCount += 1;
-        else failedCount += 1;
+        if (ok) {
+          sentCount += 1;
+          consecutiveFailures = 0;
+        } else {
+          failedCount += 1;
+          const isConnIssue =
+            msg.error_description?.includes('not connected') ||
+            msg.error_description?.includes('timed out');
+          if (isConnIssue) consecutiveFailures += 1;
+          else consecutiveFailures = 0;
+        }
         await supabase.from('campaign_recipients').update({ status: ok ? 'sent' : 'failed', message_id: msg.id }).eq('id', r.id);
+
+        // Fail fast: pause campaign if WhatsApp stays dead/timed out after 3 consecutive failures
+        if (consecutiveFailures >= 3) {
+          pausedEarly = true;
+          console.warn(`[Campaign] Auto-pausing campaign=${campaignId} after 3 consecutive connection/timeout failures`);
+          await supabase.from('campaigns').update({ status: 'paused', sent_count: sentCount, failed_count: failedCount }).eq('id', campaignId);
+          break;
+        }
       } catch (err) {
         console.error(`[Campaign] Recipient ${r.contact_id} error:`, err instanceof Error ? err.message : err);
         failedCount += 1;
         await supabase.from('campaign_recipients').update({ status: 'failed' }).eq('id', r.id);
       }
+
+      // Small breathing gap between messages keeps Chromium stable
+      await new Promise((res) => setTimeout(res, 1000));
     }
   } finally {
-    await supabase.from('campaigns').update({ status: 'completed', sent_count: sentCount, failed_count: failedCount }).eq('id', campaignId);
-    console.log(`[Campaign] Finished campaign=${campaignId}: sent=${sentCount} failed=${failedCount}`);
+    if (!pausedEarly) {
+      const finalStatus = sentCount === 0 && failedCount > 0 ? 'failed' : 'completed';
+      await supabase
+        .from('campaigns')
+        .update({ status: finalStatus, sent_count: sentCount, failed_count: failedCount })
+        .eq('id', campaignId);
+      console.log(`[Campaign] Finished campaign=${campaignId}: status=${finalStatus} sent=${sentCount} failed=${failedCount}`);
+    }
   }
 }
 
@@ -195,21 +236,31 @@ campaignsRouter.post('/:id/approve', requirePermission('approve_campaigns'), asy
 
     const now = new Date().toISOString();
     const delayMs = campaign.scheduled_at ? new Date(campaign.scheduled_at).getTime() - Date.now() : 0;
-    const sendNow = !campaign.scheduled_at || delayMs <= 0;
+    const isDueNow = !campaign.scheduled_at || delayMs <= 0;
+    const waConnected = getProviderStatusSync(orgId).state === 'connected';
+    const sendNow = isDueNow && waConnected;
 
     await supabase
       .from('campaigns')
-      .update({ status: sendNow ? 'running' : 'scheduled', approved_by: req.user!.id, approved_at: now })
+      .update({
+        status: sendNow ? 'running' : 'scheduled',
+        scheduled_at: campaign.scheduled_at ?? now,
+        approved_by: req.user!.id,
+        approved_at: now,
+      })
       .eq('id', campaignId);
 
     await recordAuditLog({ organizationId: orgId, actorUserId: req.user!.id, action: 'campaign.approved', resourceType: 'campaign', resourceId: campaignId });
 
     if (sendNow) {
-      await dispatchCampaignRecipients(orgId, campaignId, campaign.template_id, req.user!.id);
+      // Run asynchronously so HTTP request never times out on larger campaigns
+      void dispatchCampaignRecipients(orgId, campaignId, campaign.template_id, req.user!.id).catch((err) =>
+        console.error('[Campaign] Immediate dispatch error:', err)
+      );
     }
-    // Scheduled campaigns are picked up persistently every 15s by processDueScheduledJobs()
+    // Scheduled or waiting-for-connection campaigns are picked up every 15s by processDueScheduledJobs()
 
-    res.json({ approved: true, dispatchedImmediately: sendNow });
+    res.json({ approved: true, dispatchedImmediately: sendNow, waitingForConnection: isDueNow && !waConnected });
   } catch (err) {
     next(err);
   }
