@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { getSupabaseAdmin } from '../config/supabase.js';
 import { checkContactMessagingEligibility } from './consent.service.js';
 import { getProviderForSending } from '../providers/providerManager.js';
-import type { TemplateButton } from '../providers/messaging.interface.js';
+import type { TemplateButton, TemplatePoll } from '../providers/messaging.interface.js';
 import { emitToOrganization } from '../sockets/socketServer.js';
 import { AppError } from '../middleware/errorHandler.js';
 
@@ -16,6 +16,7 @@ export interface SendOutboundInput {
   mediaFilename?: string;
   messageType?: 'text' | 'image' | 'document';
   buttons?: TemplateButton[];
+  poll?: TemplatePoll;
   userId?: string;
   idempotencyKey?: string;
   bypassConsentCheck?: boolean;
@@ -116,6 +117,7 @@ export async function sendOutboundMessage(input: SendOutboundInput) {
     mediaUrl: input.mediaUrl,
     mediaFilename: input.mediaFilename,
     buttons: input.buttons,
+    poll: input.poll,
   });
 
   const now = new Date().toISOString();

@@ -15,7 +15,7 @@ import {
   SyncedWhatsAppMessage,
 } from './messaging.interface.js';
 
-const { Client, LocalAuth, MessageMedia } = pkg;
+const { Client, LocalAuth, MessageMedia, Poll } = pkg;
 
 export class WhatsAppWebProvider implements IMessagingProvider {
   readonly type = 'whatsapp_web' as const;
@@ -575,6 +575,34 @@ export class WhatsAppWebProvider implements IMessagingProvider {
         );
       }
       this.consecutiveTimeouts = 0;
+
+      // Send native clickable WhatsApp Poll right after the message when configured
+      if (payload.poll && payload.poll.question.trim() && payload.poll.options.length >= 2) {
+        try {
+          const pollOptions = payload.poll.options
+            .map((o) => o.trim())
+            .filter(Boolean)
+            .slice(0, 12);
+          if (pollOptions.length >= 2) {
+            const pollMsg = new Poll(payload.poll.question.trim().slice(0, 255), pollOptions, {
+              allowMultipleAnswers: false,
+              messageSecret: Array.from(crypto.randomBytes(32)),
+            });
+            await this.withTimeout(
+              client.sendMessage(chatId, pollMsg, { sendSeen: false }),
+              30_000,
+              'WhatsApp poll send'
+            );
+            console.log(`[WhatsAppWebProvider] poll ok chatId=${chatId} options=${pollOptions.length}`);
+          }
+        } catch (pollErr) {
+          console.warn(
+            `[WhatsAppWebProvider] poll send failed (main message sent) chatId=${chatId}:`,
+            pollErr instanceof Error ? pollErr.message : pollErr
+          );
+        }
+      }
+
       console.log(`[WhatsAppWebProvider] sendMessage ok chatId=${chatId} t=${Date.now() - t0}ms id=${sentMsg.id._serialized}`);
       return { externalId: sentMsg.id._serialized, status: 'sent' };
     } catch (err) {

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { FileText, Plus, Star, Copy, Trash2, Search, Upload, ExternalLink, Phone, Reply } from 'lucide-react';
+import { FileText, Plus, Star, Copy, Trash2, Search, Upload, ExternalLink, Phone, Reply, BarChart2 } from 'lucide-react';
 import { apiRequest } from '@/lib/api';
 import { useAuth } from '@/contexts/AuthContext';
 import { useToast } from '@/components/ui/Toast';
@@ -61,6 +61,9 @@ export function TemplatesPage() {
   const [imageUrl, setImageUrl] = useState('');
   const [uploading, setUploading] = useState(false);
   const [buttons, setButtons] = useState<TemplateButton[]>([]);
+  const [pollEnabled, setPollEnabled] = useState(false);
+  const [pollQuestion, setPollQuestion] = useState('Are you interested?');
+  const [pollOptions, setPollOptions] = useState<string[]>(['Yes, send quote', 'Call me', 'Not now']);
   const [body, setBody] = useState(
     'Hello {{customer_name}},\n\nThank you for choosing {{business_name}}. Please let us know how we can assist you today.'
   );
@@ -109,6 +112,23 @@ export function TemplatesPage() {
           url: b.type === 'quick_reply' ? b.label.trim() : b.value.trim(),
         });
       }
+      if (pollEnabled && pollQuestion.trim()) {
+        const cleanOpts = pollOptions.map((o) => o.trim()).filter(Boolean).slice(0, 12);
+        if (cleanOpts.length >= 2) {
+          attachments.push({
+            type: 'poll_question',
+            name: pollQuestion.trim(),
+            url: pollQuestion.trim(),
+          });
+          for (const opt of cleanOpts) {
+            attachments.push({
+              type: 'poll_option',
+              name: opt,
+              url: opt,
+            });
+          }
+        }
+      }
       return apiRequest('/templates', {
         method: 'POST',
         body: JSON.stringify({
@@ -124,6 +144,7 @@ export function TemplatesPage() {
       setName('');
       setImageUrl('');
       setButtons([]);
+      setPollEnabled(false);
       qc.invalidateQueries({ queryKey: ['templates'] });
     },
     onError: (err: Error) => toast({ title: 'Failed', description: err.message, type: 'error' }),
@@ -343,6 +364,73 @@ export function TemplatesPage() {
               ))}
             </div>
 
+            {/* Native Interactive WhatsApp Poll (tappable on WhatsApp Web for ₹0) */}
+            <div className="space-y-2.5 rounded-xl border border-emerald-200 bg-emerald-50/40 p-3 dark:border-emerald-900/60 dark:bg-emerald-950/20">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <p className="flex items-center gap-1.5 text-xs font-medium text-emerald-900 dark:text-emerald-200">
+                    <BarChart2 className="h-3.5 w-3.5" /> Interactive Poll (Tappable · ₹0 on WhatsApp Web)
+                  </p>
+                  <p className="text-[11px] text-emerald-800/80 dark:text-emerald-300/80">
+                    Sent right below your message as a real clickable WhatsApp poll customers can tap on their phone.
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={pollEnabled ? 'outline' : 'primary'}
+                  onClick={() => setPollEnabled((v) => !v)}
+                >
+                  {pollEnabled ? 'Remove Poll' : '+ Add Poll'}
+                </Button>
+              </div>
+
+              {pollEnabled && (
+                <div className="space-y-2 pt-1">
+                  <Input
+                    placeholder="Poll question (e.g. Are you interested?)"
+                    value={pollQuestion}
+                    onChange={(e) => setPollQuestion(e.target.value)}
+                  />
+                  <div className="space-y-1.5">
+                    {pollOptions.map((opt, idx) => (
+                      <div key={idx} className="flex items-center gap-2">
+                        <Input
+                          placeholder={`Option ${idx + 1}`}
+                          value={opt}
+                          onChange={(e) =>
+                            setPollOptions((prev) =>
+                              prev.map((item, i) => (i === idx ? e.target.value : item))
+                            )
+                          }
+                        />
+                        {pollOptions.length > 2 && (
+                          <button
+                            type="button"
+                            onClick={() => setPollOptions((prev) => prev.filter((_, i) => i !== idx))}
+                            className="text-red-500 hover:text-red-700"
+                            title="Remove option"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                  {pollOptions.length < 12 && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setPollOptions((prev) => [...prev, ''])}
+                    >
+                      <Plus className="h-3.5 w-3.5" /> Add Option
+                    </Button>
+                  )}
+                </div>
+              )}
+            </div>
+
             <Button onClick={() => createMutation.mutate()} disabled={!name.trim() || createMutation.isPending}>
               <Plus className="h-4 w-4" /> Save Template
             </Button>
@@ -386,6 +474,36 @@ export function TemplatesPage() {
                   </div>
                 )}
             </div>
+            {pollEnabled &&
+              pollQuestion.trim() &&
+              pollOptions.map((o) => o.trim()).filter(Boolean).length >= 2 && (
+                <div className="mt-2 max-w-sm rounded-2xl rounded-tl-sm bg-white p-3.5 shadow-sm dark:bg-emerald-950">
+                  <p className="text-sm font-semibold text-stone-900 dark:text-stone-100">
+                    {pollQuestion.trim()}
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-stone-500 dark:text-stone-400">
+                    Select one
+                  </p>
+                  <div className="mt-3 space-y-2.5">
+                    {pollOptions
+                      .map((o) => o.trim())
+                      .filter(Boolean)
+                      .map((opt, idx) => (
+                        <div key={idx} className="space-y-1">
+                          <div className="flex items-center justify-between gap-2 text-xs text-stone-800 dark:text-stone-200">
+                            <span className="flex items-center gap-2">
+                              <span className="inline-block h-4 w-4 rounded-full border-2 border-stone-400 dark:border-stone-500" />
+                              {opt}
+                            </span>
+                            <span className="text-[11px] text-stone-400">0</span>
+                          </div>
+                          <div className="h-1.5 w-full rounded-full bg-stone-100 dark:bg-stone-800" />
+                        </div>
+                      ))}
+                  </div>
+                  <p className="mt-2.5 text-right text-[10px] text-stone-400">11:30 AM ✓✓</p>
+                </div>
+              )}
           </CardContent>
         </Card>
       </div>

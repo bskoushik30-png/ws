@@ -14,6 +14,11 @@ export interface TemplateButton {
   value?: string;
 }
 
+export interface TemplatePoll {
+  question: string;
+  options: string[];
+}
+
 export interface ProviderStatus {
   state: ConnectionState;
   providerType: 'whatsapp_web' | 'simulated' | 'meta_cloud_api';
@@ -33,6 +38,7 @@ export interface SendMessagePayload {
   mediaMimeType?: string;
   mediaFilename?: string;
   buttons?: TemplateButton[];
+  poll?: TemplatePoll;
 }
 
 export interface SendMessageResult {

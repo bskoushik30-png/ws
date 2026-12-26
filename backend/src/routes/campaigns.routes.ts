@@ -10,7 +10,7 @@ import { checkContactMessagingEligibility } from '../services/consent.service.js
 import { renderTemplateBody } from '../services/template.service.js';
 import { sendOutboundMessage } from '../services/messaging.service.js';
 import { getProviderStatusSync } from '../providers/providerManager.js';
-import type { TemplateButton } from '../providers/messaging.interface.js';
+import type { TemplateButton, TemplatePoll } from '../providers/messaging.interface.js';
 import { recordAuditLog } from '../services/audit.service.js';
 
 export const campaignsRouter = Router();
@@ -172,6 +172,17 @@ export async function dispatchCampaignRecipients(
     }))
     .filter((b) => b.label.trim());
 
+  const pollQuestion = allAttachments.find((a) => a.type === 'poll_question')?.name?.trim();
+  const pollOptions = allAttachments
+    .filter((a) => a.type === 'poll_option')
+    .map((a) => (a.name ?? '').trim())
+    .filter(Boolean)
+    .slice(0, 12);
+  const poll: TemplatePoll | undefined =
+    pollQuestion && pollOptions.length >= 2
+      ? { question: pollQuestion, options: pollOptions }
+      : undefined;
+
   // Preserve already-sent/failed counts when resuming a paused campaign
   let sentCount = (existingCounts ?? []).filter((r) => r.status === 'sent').length;
   let failedCount = (existingCounts ?? []).filter((r) => r.status === 'failed').length;
@@ -205,6 +216,7 @@ export async function dispatchCampaignRecipients(
           mediaFilename: mediaAttachment?.name,
           messageType: mediaAttachment?.type === 'image' ? 'image' : mediaAttachment?.url ? 'document' : 'text',
           buttons: buttons.length > 0 ? buttons : undefined,
+          poll,
           userId,
           idempotencyKey,
         });

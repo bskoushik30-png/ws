@@ -39,7 +39,16 @@ const templateSchema = z.object({
   attachments: z
     .array(
       z.object({
-        type: z.enum(['image', 'pdf', 'document', 'button_url', 'button_phone', 'button_reply']),
+        type: z.enum([
+          'image',
+          'pdf',
+          'document',
+          'button_url',
+          'button_phone',
+          'button_reply',
+          'poll_question',
+          'poll_option',
+        ]),
         name: z.string(),
         url: z.string().min(1),
       })
