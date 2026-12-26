@@ -23,6 +23,8 @@ export interface SendMessagePayload {
   chatId?: string;
   body: string;
   mediaUrl?: string;
+  mediaBase64?: string;
+  mediaMimeType?: string;
   mediaFilename?: string;
 }
 
