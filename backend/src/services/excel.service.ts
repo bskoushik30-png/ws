@@ -77,11 +77,6 @@ export function validateImportRows(
     const customerName = getMapped(row, 'customer_name');
     const rawPhone = getMapped(row, 'phone_number');
 
-    if (!customerName) {
-      invalidRows.push({ rowIndex, raw: row, reason: 'Missing customer name' });
-      return;
-    }
-
     const phoneRes = normalizePhoneNumber(rawPhone);
     if (!phoneRes.valid) {
       invalidRows.push({
@@ -92,11 +87,13 @@ export function validateImportRows(
       return;
     }
 
+    const resolvedName = customerName || phoneRes.normalized;
+
     if (seenInFile.has(phoneRes.normalized) || existingPhones.has(phoneRes.normalized)) {
       duplicates.push({
         rowIndex,
         phone_number: phoneRes.normalized,
-        customer_name: customerName,
+        customer_name: resolvedName,
       });
       return;
     }
@@ -119,7 +116,7 @@ export function validateImportRows(
 
     validRows.push({
       rowIndex,
-      customer_name: customerName,
+      customer_name: resolvedName,
       phone_number: phoneRes.normalized,
       company_name: getMapped(row, 'company_name') || undefined,
       email: getMapped(row, 'email') || undefined,

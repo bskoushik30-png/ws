@@ -7,8 +7,8 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/Card';
 import { Badge } from '@/components/ui/Badge';
 
 const CONTACT_FIELDS = [
-  { key: 'customer_name', label: 'Customer Name *' },
   { key: 'phone_number', label: 'Phone Number *' },
+  { key: 'customer_name', label: 'Customer Name (Optional)' },
   { key: 'company_name', label: 'Company Name' },
   { key: 'email', label: 'Email' },
   { key: 'city', label: 'City' },
@@ -57,11 +57,18 @@ export function ExcelImportPage() {
       setSelectedSheet(first);
       setSheetsData(res.sheets);
 
-      // Auto-map matching headers
+      // Auto-map matching headers (including common phone column aliases)
       const headers = res.sheets[first]?.headers ?? [];
       const autoMap: Record<string, string> = {};
       for (const f of CONTACT_FIELDS) {
-        const match = headers.find((h) => h.toLowerCase().replace(/[^a-z]/g, '') === f.key.replace(/[^a-z]/g, ''));
+        const match = headers.find((h) => {
+          const clean = h.toLowerCase().replace(/[^a-z]/g, '');
+          if (clean === f.key.replace(/[^a-z]/g, '')) return true;
+          if (f.key === 'phone_number') {
+            return ['phone', 'phonenumber', 'mobile', 'mobilenumber', 'number', 'contact', 'contactnumber', 'whatsapp'].includes(clean);
+          }
+          return false;
+        });
         if (match) autoMap[f.key] = match;
       }
       setMapping(autoMap);
@@ -174,6 +181,9 @@ export function ExcelImportPage() {
               </select>
             </CardHeader>
             <CardContent className="space-y-4">
+              <p className="rounded-lg bg-emerald-50 px-3 py-2 text-xs text-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200">
+                Only <strong>Phone Number</strong> is required. Leave <strong>Customer Name</strong> on <em>— Skip —</em> to import phone numbers only (the phone number will be used as the contact name automatically).
+              </p>
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
                 {CONTACT_FIELDS.map((field) => (
                   <div key={field.key}>
