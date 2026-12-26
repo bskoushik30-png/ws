@@ -10,6 +10,7 @@ import { checkContactMessagingEligibility } from '../services/consent.service.js
 import { renderTemplateBody } from '../services/template.service.js';
 import { sendOutboundMessage } from '../services/messaging.service.js';
 import { getProviderStatusSync } from '../providers/providerManager.js';
+import type { TemplateButton } from '../providers/messaging.interface.js';
 import { recordAuditLog } from '../services/audit.service.js';
 
 export const campaignsRouter = Router();
@@ -150,9 +151,26 @@ export async function dispatchCampaignRecipients(
       .in('status', ['sent', 'failed']),
   ]);
 
-  const firstAttachment = (
+  const allAttachments = (
     template?.attachments as Array<{ type?: string; name?: string; url?: string }> | undefined
-  )?.[0];
+  ) ?? [];
+
+  const mediaAttachment = allAttachments.find(
+    (a) => a.type === 'image' || a.type === 'pdf' || a.type === 'document'
+  );
+  const buttons: TemplateButton[] = allAttachments
+    .filter((a) => a.type === 'button_url' || a.type === 'button_phone' || a.type === 'button_reply')
+    .map((a): TemplateButton => ({
+      type:
+        a.type === 'button_url'
+          ? 'url'
+          : a.type === 'button_phone'
+          ? 'phone'
+          : 'quick_reply',
+      label: a.name ?? '',
+      value: a.type === 'button_reply' ? undefined : a.url,
+    }))
+    .filter((b) => b.label.trim());
 
   // Preserve already-sent/failed counts when resuming a paused campaign
   let sentCount = (existingCounts ?? []).filter((r) => r.status === 'sent').length;
@@ -183,9 +201,10 @@ export async function dispatchCampaignRecipients(
           contactId: r.contact_id,
           body: r.rendered_body,
           templateId,
-          mediaUrl: firstAttachment?.url,
-          mediaFilename: firstAttachment?.name,
-          messageType: firstAttachment?.type === 'image' ? 'image' : firstAttachment?.url ? 'document' : 'text',
+          mediaUrl: mediaAttachment?.url,
+          mediaFilename: mediaAttachment?.name,
+          messageType: mediaAttachment?.type === 'image' ? 'image' : mediaAttachment?.url ? 'document' : 'text',
+          buttons: buttons.length > 0 ? buttons : undefined,
           userId,
           idempotencyKey,
         });

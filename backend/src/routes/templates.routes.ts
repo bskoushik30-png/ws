@@ -36,7 +36,15 @@ const templateSchema = z.object({
   name: z.string().min(1).max(120),
   category: z.enum(TEMPLATE_CATEGORIES),
   body: z.string().min(1).max(4096),
-  attachments: z.array(z.object({ type: z.enum(['image', 'pdf', 'document']), name: z.string(), url: z.string().min(1) })).optional(),
+  attachments: z
+    .array(
+      z.object({
+        type: z.enum(['image', 'pdf', 'document', 'button_url', 'button_phone', 'button_reply']),
+        name: z.string(),
+        url: z.string().min(1),
+      })
+    )
+    .optional(),
   is_favorite: z.boolean().optional(),
 });
 

@@ -15,6 +15,7 @@ import {
 } from './messaging.interface.js';
 import { SimulatedMessagingProvider } from './simulated.provider.js';
 import { WhatsAppWebProvider } from './whatsappWeb.provider.js';
+import { MetaCloudApiProvider } from './metaCloudApi.provider.js';
 
 const providers = new Map<string, IMessagingProvider>();
 
@@ -370,6 +371,14 @@ export async function getOrCreateProvider(orgId: string, userId = 'default'): Pr
   const existing = providers.get(key);
   if (existing) return existing;
 
+  const events = makeProviderEvents(userId === 'default' ? SHARED_SESSION_KEY : userId);
+
+  if (env.WHATSAPP_PROVIDER === 'meta_cloud_api') {
+    const provider = new MetaCloudApiProvider(orgId, events);
+    providers.set(key, provider);
+    return provider;
+  }
+
   let useRealWeb = env.WHATSAPP_PROVIDER === 'whatsapp_web';
   if (isSupabaseConfigured()) {
     const supabase = getSupabaseAdmin();
@@ -383,7 +392,6 @@ export async function getOrCreateProvider(orgId: string, userId = 'default'): Pr
     }
   }
 
-  const events = makeProviderEvents(userId === 'default' ? SHARED_SESSION_KEY : userId);
   const provider = useRealWeb
     ? new WhatsAppWebProvider(orgId, events, SHARED_SESSION_KEY)
     : new SimulatedMessagingProvider(orgId, events);
@@ -422,10 +430,31 @@ export async function destroyAllProviders(): Promise<void> {
 }
 
 /**
- * Cleans up old extra Chromium session folders and restores at most 1 shared session per org.
+ * Cleans up old extra Chromium session folders and restores at most 1 shared session per org,
+ * or verifies and auto-connects the Official Meta Cloud API provider when configured.
  */
 export async function restoreSavedSessions(): Promise<void> {
-  if (!isSupabaseConfigured() || env.WHATSAPP_PROVIDER !== 'whatsapp_web') return;
+  if (!isSupabaseConfigured()) return;
+
+  if (env.WHATSAPP_PROVIDER === 'meta_cloud_api') {
+    try {
+      const supabase = getSupabaseAdmin();
+      const { data: orgs } = await supabase.from('organizations').select('id').limit(20);
+      for (const org of orgs ?? []) {
+        const provider = await getOrCreateProvider(org.id, SHARED_SESSION_KEY);
+        if (provider.type === 'meta_cloud_api') {
+          await provider.connect(org.id).catch((err) => {
+            console.warn(`[ProviderManager] Failed to connect Meta Cloud API for org ${org.id}:`, err);
+          });
+        }
+      }
+    } catch (err) {
+      console.warn('[ProviderManager] Meta Cloud API startup connect skipped:', err);
+    }
+    return;
+  }
+
+  if (env.WHATSAPP_PROVIDER !== 'whatsapp_web') return;
   try {
     const supabase = getSupabaseAdmin();
     const { data: conns } = await supabase
@@ -461,5 +490,108 @@ export async function restoreSavedSessions(): Promise<void> {
     }
   } catch (err) {
     console.warn('[ProviderManager] restoreSavedSessions skipped:', err);
+  }
+}
+
+interface MetaWebhookPayload {
+  entry?: Array<{
+    changes?: Array<{
+      value?: {
+        contacts?: Array<{ wa_id?: string; profile?: { name?: string } }>;
+        messages?: Array<{
+          from?: string;
+          id?: string;
+          timestamp?: string;
+          type?: string;
+          text?: { body?: string };
+          button?: { text?: string; payload?: string };
+          interactive?: {
+            type?: string;
+            button_reply?: { id?: string; title?: string };
+            list_reply?: { id?: string; title?: string };
+          };
+          image?: { caption?: string };
+          document?: { caption?: string; filename?: string };
+        }>;
+        statuses?: Array<{
+          id?: string;
+          status?: string;
+        }>;
+      };
+    }>;
+  }>;
+}
+
+/**
+ * Dispatches incoming Meta WhatsApp Business Cloud API webhook events
+ * (inbound messages including button taps + delivery/read status ACKs).
+ */
+export async function dispatchMetaWebhookEvent(payload: unknown): Promise<void> {
+  if (!isSupabaseConfigured() || !payload || typeof payload !== 'object') return;
+  const body = payload as MetaWebhookPayload;
+  const entries = body.entry ?? [];
+  if (entries.length === 0) return;
+
+  const supabase = getSupabaseAdmin();
+  const { data: org } = await supabase.from('organizations').select('id').limit(1).maybeSingle();
+  if (!org?.id) return;
+  const orgId = org.id;
+  const events = makeProviderEvents(SHARED_SESSION_KEY);
+
+  for (const entry of entries) {
+    for (const change of entry.changes ?? []) {
+      const value = change.value;
+      if (!value) continue;
+
+      const contactNames = new Map<string, string>();
+      for (const c of value.contacts ?? []) {
+        if (c.wa_id && c.profile?.name) {
+          contactNames.set(c.wa_id, c.profile.name);
+        }
+      }
+
+      for (const m of value.messages ?? []) {
+        if (!m.from || !m.id) continue;
+        let text = '';
+        if (m.type === 'text') {
+          text = m.text?.body ?? '';
+        } else if (m.type === 'interactive') {
+          text = m.interactive?.button_reply?.title ?? m.interactive?.list_reply?.title ?? '';
+        } else if (m.type === 'button') {
+          text = m.button?.text ?? m.button?.payload ?? '';
+        } else if (m.type === 'image') {
+          text = m.image?.caption || '[Image]';
+        } else if (m.type === 'document') {
+          text = m.document?.caption || `[Document: ${m.document?.filename || 'file'}]`;
+        } else {
+          text = `[${m.type || 'message'}]`;
+        }
+
+        const tsSeconds = m.timestamp ? Number(m.timestamp) : NaN;
+        const timestamp = Number.isFinite(tsSeconds)
+          ? new Date(tsSeconds * 1000).toISOString()
+          : new Date().toISOString();
+
+        await events.onInboundMessage(orgId, {
+          fromPhone: `+${m.from.replace(/\D/g, '')}`,
+          senderName: contactNames.get(m.from),
+          body: text,
+          externalId: m.id,
+          timestamp,
+          direction: 'inbound',
+        });
+      }
+
+      for (const s of value.statuses ?? []) {
+        if (!s.id || !s.status) continue;
+        const allowed: MessageAckStatus[] = ['sent', 'delivered', 'read', 'failed'];
+        if (allowed.includes(s.status as MessageAckStatus)) {
+          await events.onMessageAck(orgId, {
+            externalId: s.id,
+            status: s.status as MessageAckStatus,
+          });
+        }
+      }
+    }
   }
 }

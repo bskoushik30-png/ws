@@ -1,9 +1,15 @@
 import { Router } from 'express';
 import { z } from 'zod';
+import { env } from '../config/env.js';
 import { getSupabaseAdmin } from '../config/supabase.js';
 import { AuthenticatedRequest, requireAuth } from '../middleware/auth.js';
 import { requirePermission } from '../middleware/rbac.js';
-import { getOrCreateProvider, getProviderStatusSync, switchProviderMode } from '../providers/providerManager.js';
+import {
+  dispatchMetaWebhookEvent,
+  getOrCreateProvider,
+  getProviderStatusSync,
+  switchProviderMode,
+} from '../providers/providerManager.js';
 import { recordAuditLog } from '../services/audit.service.js';
 
 export const whatsappRouter = Router();
@@ -71,6 +77,27 @@ whatsappRouter.post('/external-send', async (req, res, next) => {
   } catch (err) {
     next(err);
   }
+});
+
+// Public Meta WhatsApp Business Cloud API webhook verification
+whatsappRouter.get('/webhook', (req, res) => {
+  const mode = req.query['hub.mode'];
+  const token = req.query['hub.verify_token'];
+  const challenge = req.query['hub.challenge'];
+
+  if (mode === 'subscribe' && env.META_VERIFY_TOKEN && token === env.META_VERIFY_TOKEN) {
+    res.status(200).send(String(challenge ?? ''));
+    return;
+  }
+  res.sendStatus(403);
+});
+
+// Public Meta WhatsApp Business Cloud API inbound messages & status ACKs webhook
+whatsappRouter.post('/webhook', (req, res) => {
+  res.sendStatus(200);
+  void dispatchMetaWebhookEvent(req.body).catch((err) => {
+    console.error('[MetaWebhook] Failed to dispatch event:', err instanceof Error ? err.message : err);
+  });
 });
 
 whatsappRouter.use(requireAuth);

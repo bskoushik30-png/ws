@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { FileText, Plus, Star, Copy, Trash2, Search, Upload } from 'lucide-react';
+import { FileText, Plus, Star, Copy, Trash2, Search, Upload, ExternalLink, Phone, Reply } from 'lucide-react';
 import { apiRequest } from '@/lib/api';
 import { useAuth } from '@/contexts/AuthContext';
 import { useToast } from '@/components/ui/Toast';
@@ -84,19 +84,41 @@ export function TemplatesPage() {
     enabled: Boolean(activeOrg?.organization_id),
   });
 
+  const waStatusQuery = useQuery({
+    queryKey: ['whatsapp-status', activeOrg?.organization_id],
+    queryFn: () => apiRequest<{ liveStatus?: { providerType?: string } }>('/whatsapp/status'),
+    enabled: Boolean(activeOrg?.organization_id),
+    staleTime: 30_000,
+  });
+
+  const isMetaCloud = waStatusQuery.data?.liveStatus?.providerType === 'meta_cloud_api';
+
   const createMutation = useMutation({
-    mutationFn: () =>
-      apiRequest('/templates', {
+    mutationFn: () => {
+      const validButtons = buttons.filter(
+        (b) => b.label.trim() && (b.type === 'quick_reply' || b.value.trim())
+      );
+      const attachments: Array<{ type: string; name: string; url: string }> = [];
+      if (imageUrl.trim()) {
+        attachments.push({ type: 'image', name: 'Campaign Image', url: imageUrl.trim() });
+      }
+      for (const b of validButtons) {
+        attachments.push({
+          type: b.type === 'url' ? 'button_url' : b.type === 'phone' ? 'button_phone' : 'button_reply',
+          name: b.label.trim(),
+          url: b.type === 'quick_reply' ? b.label.trim() : b.value.trim(),
+        });
+      }
+      return apiRequest('/templates', {
         method: 'POST',
         body: JSON.stringify({
           name,
           category,
-          body: `${body.trim()}${formatButtonsForWhatsApp(buttons)}`,
-          attachments: imageUrl.trim()
-            ? [{ type: 'image', name: 'Campaign Image', url: imageUrl.trim() }]
-            : [],
+          body: isMetaCloud ? body.trim() : `${body.trim()}${formatButtonsForWhatsApp(buttons)}`,
+          attachments,
         }),
-      }),
+      });
+    },
     onSuccess: () => {
       toast({ title: 'Template saved', type: 'success' });
       setName('');
@@ -235,9 +257,15 @@ export function TemplatesPage() {
                   <p className="text-xs font-medium text-stone-700 dark:text-stone-200">
                     Buttons (Call to Action / Quick Reply)
                   </p>
-                  <p className="text-[11px] text-amber-700 dark:text-amber-400">
-                    WhatsApp Web does not support native tappable buttons (only Official Meta Cloud API does). Buttons are sent as clickable links & numbered replies (max 3).
-                  </p>
+                  {isMetaCloud ? (
+                    <p className="text-[11px] text-emerald-700 dark:text-emerald-400">
+                      Official Meta Cloud API is active — Visit Website &amp; Quick Reply buttons will be sent as real native tappable WhatsApp buttons (max 3).
+                    </p>
+                  ) : (
+                    <p className="text-[11px] text-amber-700 dark:text-amber-400">
+                      WhatsApp Web does not support native tappable buttons (only Official Meta Cloud API does). Buttons are sent as clickable links &amp; numbered replies (max 3).
+                    </p>
+                  )}
                 </div>
                 {buttons.length < 3 && (
                   <Button
@@ -336,9 +364,27 @@ export function TemplatesPage() {
                   />
                 )}
                 {previewText}
-                {formatButtonsForWhatsApp(buttons)}
+                {!isMetaCloud && formatButtonsForWhatsApp(buttons)}
                 <p className="mt-2 text-right text-[10px] text-stone-400">11:30 AM ✓✓</p>
               </div>
+              {isMetaCloud &&
+                buttons.filter((b) => b.label.trim() && (b.type === 'quick_reply' || b.value.trim())).length > 0 && (
+                  <div className="divide-y divide-stone-200 border-t border-stone-200 dark:divide-stone-800 dark:border-stone-800">
+                    {buttons
+                      .filter((b) => b.label.trim() && (b.type === 'quick_reply' || b.value.trim()))
+                      .map((btn, idx) => (
+                        <div
+                          key={idx}
+                          className="flex items-center justify-center gap-1.5 px-3 py-2.5 text-sm font-medium text-[#00A884]"
+                        >
+                          {btn.type === 'url' && <ExternalLink className="h-3.5 w-3.5" />}
+                          {btn.type === 'phone' && <Phone className="h-3.5 w-3.5" />}
+                          {btn.type === 'quick_reply' && <Reply className="h-3.5 w-3.5" />}
+                          <span>{btn.label.trim()}</span>
+                        </div>
+                      ))}
+                  </div>
+                )}
             </div>
           </CardContent>
         </Card>

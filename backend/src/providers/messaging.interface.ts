@@ -8,9 +8,15 @@ export type ConnectionState =
 
 export type MessageAckStatus = 'sent' | 'delivered' | 'read' | 'failed';
 
+export interface TemplateButton {
+  type: 'url' | 'phone' | 'quick_reply';
+  label: string;
+  value?: string;
+}
+
 export interface ProviderStatus {
   state: ConnectionState;
-  providerType: 'whatsapp_web' | 'simulated';
+  providerType: 'whatsapp_web' | 'simulated' | 'meta_cloud_api';
   phoneNumber?: string;
   accountName?: string;
   qrDataUrl?: string;
@@ -26,6 +32,7 @@ export interface SendMessagePayload {
   mediaBase64?: string;
   mediaMimeType?: string;
   mediaFilename?: string;
+  buttons?: TemplateButton[];
 }
 
 export interface SendMessageResult {
@@ -72,7 +79,7 @@ export interface ProviderEvents {
 }
 
 export interface IMessagingProvider {
-  readonly type: 'whatsapp_web' | 'simulated';
+  readonly type: 'whatsapp_web' | 'simulated' | 'meta_cloud_api';
   connect(orgId: string, opts?: { fresh?: boolean }): Promise<void>;
   reconnect(orgId: string): Promise<void>;
   logout(orgId: string): Promise<void>;
