@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Megaphone, Plus, CheckCircle2, PauseCircle, XCircle, Download, AlertTriangle } from 'lucide-react';
+import { Megaphone, Plus, CheckCircle2, PauseCircle, PlayCircle, XCircle, Download, AlertTriangle } from 'lucide-react';
 import { apiRequest } from '@/lib/api';
 import { useAuth } from '@/contexts/AuthContext';
 import { useToast } from '@/components/ui/Toast';
@@ -114,9 +114,21 @@ export function CampaignsPage() {
   });
 
   const actionMutation = useMutation({
-    mutationFn: ({ id, action }: { id: string; action: 'pause' | 'cancel' }) =>
-      apiRequest(`/campaigns/${id}/${action}`, { method: 'POST' }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['campaigns'] }),
+    mutationFn: ({ id, action }: { id: string; action: 'pause' | 'resume' | 'cancel' }) =>
+      apiRequest<{ status: string; waitingForConnection?: boolean }>(`/campaigns/${id}/${action}`, { method: 'POST' }),
+    onSuccess: (res, vars) => {
+      if (vars.action === 'resume') {
+        toast({
+          title: res.waitingForConnection ? 'Queued — waiting for WhatsApp connection' : 'Campaign resumed',
+          description: res.waitingForConnection
+            ? 'Pending recipients will send automatically once WhatsApp reconnects.'
+            : 'Sending remaining pending recipients now.',
+          type: res.waitingForConnection ? 'info' : 'success',
+        });
+      }
+      qc.invalidateQueries({ queryKey: ['campaigns'] });
+    },
+    onError: (err: Error) => toast({ title: 'Action failed', description: err.message, type: 'error' }),
   });
 
   const exportReport = async (id: string) => {
@@ -342,6 +354,11 @@ export function CampaignsPage() {
                 {c.status === 'running' && (
                   <Button size="sm" variant="outline" onClick={() => actionMutation.mutate({ id: c.id, action: 'pause' })}>
                     <PauseCircle className="h-3.5 w-3.5" /> Pause
+                  </Button>
+                )}
+                {c.status === 'paused' && (
+                  <Button size="sm" onClick={() => actionMutation.mutate({ id: c.id, action: 'resume' })} disabled={actionMutation.isPending}>
+                    <PlayCircle className="h-3.5 w-3.5" /> Resume
                   </Button>
                 )}
                 {['draft', 'scheduled', 'paused'].includes(c.status) && (

@@ -132,7 +132,7 @@ export async function dispatchCampaignRecipients(
   userId?: string
 ) {
   const supabase = getSupabaseAdmin();
-  const [{ data: recipients }, { data: template }] = await Promise.all([
+  const [{ data: recipients }, { data: template }, { data: existingCounts }] = await Promise.all([
     supabase
       .from('campaign_recipients')
       .select('*')
@@ -143,17 +143,24 @@ export async function dispatchCampaignRecipients(
       .select('attachments')
       .eq('id', templateId)
       .maybeSingle(),
+    supabase
+      .from('campaign_recipients')
+      .select('status')
+      .eq('campaign_id', campaignId)
+      .in('status', ['sent', 'failed']),
   ]);
 
   const firstAttachment = (
     template?.attachments as Array<{ type?: string; name?: string; url?: string }> | undefined
   )?.[0];
 
-  let sentCount = 0;
-  let failedCount = 0;
+  // Preserve already-sent/failed counts when resuming a paused campaign
+  let sentCount = (existingCounts ?? []).filter((r) => r.status === 'sent').length;
+  let failedCount = (existingCounts ?? []).filter((r) => r.status === 'failed').length;
+  let processedInRun = 0;
   let consecutiveFailures = 0;
   let pausedEarly = false;
-  console.log(`[Campaign] Dispatching ${recipients?.length ?? 0} recipient(s) for campaign=${campaignId}`);
+  console.log(`[Campaign] Dispatching ${recipients?.length ?? 0} pending recipient(s) for campaign=${campaignId} (already sent=${sentCount} failed=${failedCount})`);
 
   try {
     for (const r of recipients ?? []) {
@@ -207,6 +214,15 @@ export async function dispatchCampaignRecipients(
         console.error(`[Campaign] Recipient ${r.contact_id} error:`, err instanceof Error ? err.message : err);
         failedCount += 1;
         await supabase.from('campaign_recipients').update({ status: 'failed' }).eq('id', r.id);
+      }
+
+      // Persist live progress every 5 messages so the UI counter moves during large runs
+      processedInRun += 1;
+      if (processedInRun % 5 === 0) {
+        await supabase
+          .from('campaigns')
+          .update({ sent_count: sentCount, failed_count: failedCount })
+          .eq('id', campaignId);
       }
 
       // Small breathing gap between messages keeps Chromium stable
@@ -271,6 +287,56 @@ campaignsRouter.post('/:id/pause', requirePermission('approve_campaigns'), async
     const supabase = getSupabaseAdmin();
     await supabase.from('campaigns').update({ status: 'paused' }).eq('organization_id', req.organizationId!).eq('id', req.params.id);
     res.json({ status: 'paused' });
+  } catch (err) {
+    next(err);
+  }
+});
+
+campaignsRouter.post('/:id/resume', requirePermission('approve_campaigns'), async (req: AuthenticatedRequest, res, next) => {
+  try {
+    const orgId = req.organizationId!;
+    const campaignId = String(req.params.id);
+    const supabase = getSupabaseAdmin();
+
+    const { data: campaign } = await supabase
+      .from('campaigns')
+      .select('*')
+      .eq('organization_id', orgId)
+      .eq('id', campaignId)
+      .single();
+
+    if (!campaign) throw new AppError(404, 'Campaign not found');
+    if (campaign.status !== 'paused') {
+      throw new AppError(400, 'Only paused campaigns can be resumed');
+    }
+
+    const now = new Date().toISOString();
+    const waConnected = getProviderStatusSync(orgId).state === 'connected';
+    const sendNow = waConnected;
+
+    await supabase
+      .from('campaigns')
+      .update({
+        status: sendNow ? 'running' : 'scheduled',
+        scheduled_at: sendNow ? campaign.scheduled_at : now,
+      })
+      .eq('id', campaignId);
+
+    await recordAuditLog({
+      organizationId: orgId,
+      actorUserId: req.user!.id,
+      action: 'campaign.resumed',
+      resourceType: 'campaign',
+      resourceId: campaignId,
+    });
+
+    if (sendNow) {
+      void dispatchCampaignRecipients(orgId, campaignId, campaign.template_id, req.user!.id).catch((err) =>
+        console.error('[Campaign] Resume dispatch error:', err)
+      );
+    }
+
+    res.json({ status: sendNow ? 'running' : 'scheduled', waitingForConnection: !waConnected });
   } catch (err) {
     next(err);
   }
