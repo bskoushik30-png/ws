@@ -27,6 +27,7 @@ export class WhatsAppWebProvider implements IMessagingProvider {
   private isAutoRecovering = false;
   private consecutiveTimeouts = 0;
   private sendChain: Promise<unknown> = Promise.resolve();
+  private mediaCache = new Map<string, { media: InstanceType<typeof MessageMedia>; expiresAt: number }>();
   private status: ProviderStatus = {
     state: 'disconnected',
     providerType: 'whatsapp_web',
@@ -546,7 +547,13 @@ export class WhatsAppWebProvider implements IMessagingProvider {
         if (uploadsMatch) {
           media = MessageMedia.fromFilePath(path.join(getUploadsDir(), uploadsMatch[1]));
         } else {
-          media = await MessageMedia.fromUrl(payload.mediaUrl, { unsafeMime: true });
+          const cached = this.mediaCache.get(payload.mediaUrl);
+          if (cached && cached.expiresAt > Date.now()) {
+            media = cached.media;
+          } else {
+            media = await MessageMedia.fromUrl(payload.mediaUrl, { unsafeMime: true });
+            this.mediaCache.set(payload.mediaUrl, { media, expiresAt: Date.now() + 5 * 60_000 });
+          }
         }
         sentMsg = await this.withTimeout(
           client.sendMessage(chatId, media, {
@@ -554,7 +561,7 @@ export class WhatsAppWebProvider implements IMessagingProvider {
             sendSeen: false,
             linkPreview: false,
           }),
-          30_000,
+          90_000,
           'WhatsApp media send'
         );
       } else {
