@@ -12,6 +12,9 @@ const externalSendSchema = z.object({
   phone: z.string().min(6).max(24),
   message: z.string().min(1).max(4000),
   organizationId: z.string().uuid().optional(),
+  mediaBase64: z.string().optional(),
+  mediaFilename: z.string().max(180).optional(),
+  mediaMimeType: z.string().max(100).optional(),
 });
 
 whatsappRouter.post('/external-send', async (req, res, next) => {
@@ -54,6 +57,9 @@ whatsappRouter.post('/external-send', async (req, res, next) => {
     const result = await provider.sendMessage({
       toPhone: input.phone,
       body: input.message,
+      mediaBase64: input.mediaBase64,
+      mediaFilename: input.mediaFilename,
+      mediaMimeType: input.mediaMimeType,
     });
 
     if (result.status === 'failed') {

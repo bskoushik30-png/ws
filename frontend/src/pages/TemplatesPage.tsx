@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { FileText, Plus, Star, Copy, Trash2, Search, Upload, ExternalLink, Phone, MessageSquare } from 'lucide-react';
+import { FileText, Plus, Star, Copy, Trash2, Search, Upload } from 'lucide-react';
 import { apiRequest } from '@/lib/api';
 import { useAuth } from '@/contexts/AuthContext';
 import { useToast } from '@/components/ui/Toast';
@@ -68,10 +68,10 @@ export function TemplatesPage() {
   const formatButtonsForWhatsApp = (btns: TemplateButton[]) => {
     const valid = btns.filter((b) => b.label.trim() && (b.type === 'quick_reply' || b.value.trim()));
     if (valid.length === 0) return '';
-    const lines: string[] = [''];
+    const lines: string[] = ['', '━━━━━━━━━━━━━━'];
     let replyIdx = 1;
     for (const b of valid) {
-      if (b.type === 'url') lines.push(`🌐 ${b.label.trim()}: ${b.value.trim()}`);
+      if (b.type === 'url') lines.push(`🔗 ${b.label.trim()}: ${b.value.trim()}`);
       else if (b.type === 'phone') lines.push(`📞 ${b.label.trim()}: ${b.value.trim()}`);
       else lines.push(`↩️ Reply *${replyIdx++}* for ${b.label.trim()}`);
     }
@@ -235,8 +235,8 @@ export function TemplatesPage() {
                   <p className="text-xs font-medium text-stone-700 dark:text-stone-200">
                     Buttons (Call to Action / Quick Reply)
                   </p>
-                  <p className="text-[11px] text-stone-500">
-                    Added as tappable links/replies for WhatsApp Web compatibility (max 3).
+                  <p className="text-[11px] text-amber-700 dark:text-amber-400">
+                    WhatsApp Web does not support native tappable buttons (only Official Meta Cloud API does). Buttons are sent as clickable links & numbered replies (max 3).
                   </p>
                 </div>
                 {buttons.length < 3 && (
@@ -336,25 +336,9 @@ export function TemplatesPage() {
                   />
                 )}
                 {previewText}
+                {formatButtonsForWhatsApp(buttons)}
                 <p className="mt-2 text-right text-[10px] text-stone-400">11:30 AM ✓✓</p>
               </div>
-              {buttons.filter((b) => b.label.trim()).length > 0 && (
-                <div className="divide-y divide-stone-100 border-t border-stone-100 dark:divide-emerald-900 dark:border-emerald-900">
-                  {buttons
-                    .filter((b) => b.label.trim())
-                    .map((b, i) => (
-                      <div
-                        key={i}
-                        className="flex items-center justify-center gap-1.5 py-2 text-xs font-medium text-sky-600 dark:text-sky-400"
-                      >
-                        {b.type === 'url' && <ExternalLink className="h-3.5 w-3.5" />}
-                        {b.type === 'phone' && <Phone className="h-3.5 w-3.5" />}
-                        {b.type === 'quick_reply' && <MessageSquare className="h-3.5 w-3.5" />}
-                        {b.label}
-                      </div>
-                    ))}
-                </div>
-              )}
             </div>
           </CardContent>
         </Card>
